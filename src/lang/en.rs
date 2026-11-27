@@ -296,5 +296,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("wayland-drm-tip", "For unattended access on Wayland, try DRM screen capture, or use X11 if it does not work."),
         ("login-wayland-drm-tip", "To access the Wayland login screen, try DRM screen capture or switch it to X11."),
         ("prevent-idle-system-sleep-tip", "Keep the system awake while the service is running so incoming connections can still reach this Mac after the display turns off."),
+        ("keep-sessions-in-background-tip", "Shows a notification while connected. Video pauses while the app is hidden, and the session closes after an hour in the background."),
+        ("session-keep-alive-paused-tip", "Video paused. Disconnects at {} unless you return."),
     ].iter().cloned().collect();
 }

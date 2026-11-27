@@ -151,6 +151,7 @@ const String kOptionDisableClipboard = "disable_clipboard";
 const String kOptionLockAfterSessionEnd = "lock_after_session_end";
 const String kOptionPrivacyMode = "privacy_mode";
 const String kOptionTouchMode = "touch-mode";
+const String kOptionTwoFingerScroll = "two-finger-scroll";
 const String kOptionI444 = "i444";
 const String kOptionSwapLeftRightMouse = "swap-left-right-mouse";
 const String kOptionCodecPreference = "codec-preference";
@@ -236,6 +237,7 @@ const String kOptionKeepScreenOn = "keep-screen-on";
 const String kOptionKeepAwakeDuringIncomingSessions = "keep-awake-during-incoming-sessions";
 const String kOptionAllowPreventIdleSystemSleep = "allow-prevent-idle-system-sleep";
 const String kOptionKeepAwakeDuringOutgoingSessions = "keep-awake-during-outgoing-sessions";
+const String kOptionKeepSessionsInBackground = "keep-sessions-in-background";
 
 const String kOptionShowMobileAction = "showMobileActions";
 

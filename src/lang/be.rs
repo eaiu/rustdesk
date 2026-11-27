@@ -833,5 +833,12 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Prevent idle system sleep", ""),
         ("prevent-idle-system-sleep-tip", ""),
         ("Improved input method (IME) handling", ""),
+        ("Two-finger scroll", ""),
+        ("Two-finger vertically", ""),
+        ("Three-finger move", ""),
+        ("Keep sessions connected in the background", ""),
+        ("keep-sessions-in-background-tip", ""),
+        ("Remote session open", ""),
+        ("session-keep-alive-paused-tip", ""),
     ].iter().cloned().collect();
 }

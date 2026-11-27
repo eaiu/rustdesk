@@ -833,5 +833,12 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Prevent idle system sleep", "防止系統閒置睡眠"),
         ("prevent-idle-system-sleep-tip", "服務執行時防止系統因閒置進入睡眠，讓顯示器關閉後仍可接收遠端連線。"),
         ("Improved input method (IME) handling", "改良的輸入法處理"),
+        ("Two-finger scroll", "雙指捲動"),
+        ("Two-finger vertically", "雙指垂直滑動"),
+        ("Three-finger move", "三指移動"),
+        ("Keep sessions connected in the background", "在背景保持工作階段連線"),
+        ("keep-sessions-in-background-tip", "連線時顯示通知。應用程式切換至背景時會暫停視訊，並在背景執行一小時後關閉工作階段。"),
+        ("Remote session open", "遠端工作階段已開啟"),
+        ("session-keep-alive-paused-tip", "視訊已暫停。若未返回，將於 {} 中斷連線。"),
     ].iter().cloned().collect();
 }

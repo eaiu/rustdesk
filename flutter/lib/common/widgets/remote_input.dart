@@ -92,6 +92,8 @@ class _RawTouchGestureDetectorRegionState
   int _cacheLongPressPositionTs = 0;
   double _mouseScrollIntegral = 0; // mouse scroll speed controller
   double _scale = 1;
+  final TwoFingerGestureIntentResolver _twoFingerIntent =
+      TwoFingerGestureIntentResolver();
 
   // Workaround tap down event when two fingers are used to scale(mobile)
   TapDownDetails? _lastTapDownDetails;
@@ -449,6 +451,10 @@ class _RawTouchGestureDetectorRegionState
   // scale + pan event
   onTwoFingerScaleStart(ScaleStartDetails d) {
     _lastTapDownDetails = null;
+    if (ffiModel.twoFingerScroll) {
+      _scale = 1;
+      _twoFingerIntent.reset();
+    }
     if (isNotTouchBasedDevice()) {
       return;
     }
@@ -472,9 +478,8 @@ class _RawTouchGestureDetectorRegionState
       return;
     }
 
-    if (canvasLocked) return;
-
     if ((isDesktop || isWebDesktop)) {
+      if (canvasLocked) return;
       final scale = ((d.scale - _scale) * 1000).toInt();
       _scale = d.scale;
 
@@ -486,8 +491,24 @@ class _RawTouchGestureDetectorRegionState
                 PointerEventToRust(kPointerEventKindTouch, 'scale', scale)
                     .toJson()));
       }
+    } else if (ffiModel.twoFingerScroll) {
+      final scrollStep = _twoFingerIntent.update(
+        scale: d.scale,
+        focalPointDelta: d.focalPointDelta,
+      );
+      if (_twoFingerIntent.intent == TwoFingerGestureIntent.zoom) {
+        if (!canvasLocked && _scale != 0) {
+          ffi.canvasModel.updateScale(d.scale / _scale, d.focalPoint);
+        }
+        if (d.scale > 0) {
+          _scale = d.scale;
+        }
+      } else if (scrollStep != 0 && !ffi.ffiModel.isPeerAndroid) {
+        inputModel.scroll(scrollStep);
+      }
     } else {
       // mobile
+      if (canvasLocked) return;
       ffi.canvasModel.updateScale(d.scale / _scale, d.focalPoint);
       _scale = d.scale;
       ffi.canvasModel.panX(d.focalPointDelta.dx);
@@ -496,6 +517,7 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onTwoFingerScaleEnd(ScaleEndDetails d) async {
+    _twoFingerIntent.reset();
     if (isNotTouchBasedDevice()) {
       return;
     }
@@ -517,18 +539,23 @@ class _RawTouchGestureDetectorRegionState
   }
 
   get onHoldDragCancel => null;
-  get onThreeFingerVerticalDragUpdate => ffi.ffiModel.isPeerAndroid
-      ? null
-      : (d) {
-          _mouseScrollIntegral += d.delta.dy / 4;
-          if (_mouseScrollIntegral > 1) {
-            inputModel.scroll(1);
-            _mouseScrollIntegral = 0;
-          } else if (_mouseScrollIntegral < -1) {
-            inputModel.scroll(-1);
-            _mouseScrollIntegral = 0;
-          }
-        };
+  get onThreeFingerVerticalDragUpdate => (DragUpdateDetails d) {
+        if (ffiModel.twoFingerScroll && !(isDesktop || isWebDesktop)) {
+          if (canvasLocked) return;
+          ffi.canvasModel.panX(d.delta.dx);
+          ffi.canvasModel.panY(d.delta.dy);
+          return;
+        }
+        if (ffi.ffiModel.isPeerAndroid) return;
+        _mouseScrollIntegral += d.delta.dy / 4;
+        if (_mouseScrollIntegral > 1) {
+          inputModel.scroll(1);
+          _mouseScrollIntegral = 0;
+        } else if (_mouseScrollIntegral < -1) {
+          inputModel.scroll(-1);
+          _mouseScrollIntegral = 0;
+        }
+      };
 
   makeGestures(BuildContext context) {
     return <Type, GestureRecognizerFactory>{

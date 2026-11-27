@@ -23,6 +23,7 @@ import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import '../../models/shortcut_model.dart';
 import '../../utils/image.dart';
+import '../session_keep_alive.dart';
 import '../soft_keyboard/soft_keyboard.dart';
 import '../widgets/dialog.dart';
 import '../widgets/custom_scale_widget.dart';
@@ -97,6 +98,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Timer? _iosKeyboardWorkaroundTimer;
 
   final _blockableOverlayState = BlockableOverlayState();
+  final _keepAlive = SessionKeepAlive();
 
   final keyboardVisibilityController = KeyboardVisibilityController();
   late final StreamSubscription<bool> keyboardSubscription;
@@ -156,6 +158,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           .showLoading(translate('Connecting...'), onCancel: closeConnection);
     });
     WakelockManager.enable(_uniqueKey);
+    _keepAlive.attach();
     _physicalFocusNode.requestFocus();
     HardwareKeyboard.instance.addHandler(_handleLocalKeyEvent);
     _softKeyboardInput.attach();
@@ -207,6 +210,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   @override
   Future<void> dispose() async {
+    _keepAlive.detach();
     HardwareKeyboard.instance.removeHandler(_handleLocalKeyEvent);
     _softKeyboardInput.detach();
     WidgetsBinding.instance.removeObserver(this);
@@ -248,6 +252,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _keepAlive.onLifecycle(state);
     if (state == AppLifecycleState.resumed) {
       trySyncClipboard();
     } else if (state == AppLifecycleState.inactive) {
@@ -894,6 +899,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               },
               virtualMouseMode: gFFI.ffiModel.virtualMouseMode,
               inputModel: gFFI.inputModel,
+              twoFingerScroll: gFFI.ffiModel.twoFingerScroll,
+              onTwoFingerScrollChange: (v) {
+                gFFI.ffiModel.setTwoFingerScroll(v);
+                bind.mainSetLocalOption(
+                    key: kOptionTwoFingerScroll, value: v ? 'Y' : 'N');
+              },
             )));
   }
 
