@@ -193,7 +193,7 @@ const String kOptionAllowAskForNoteAtEndOfConnection = "allow-ask-for-note";
 const String kOptionAllowMonitorSwitchMainToolbar = "allow-monitor-switch-main-toolbar";
 const String kOptionAllowMonitorSwitchMinToolbar = "allow-monitor-switch-min-toolbar";
 const String kOptionEnableShowTerminalExtraKeys = "enable-show-terminal-extra-keys";
-// On only when it is "Y". `option2bool()` would read an unset value as true.
+// On by default via `option2bool()`; set to "N" to fall back to the legacy handler.
 const String kOptionMobileImeInput = "mobile-ime-input";
 const String kOptionShowTerminalCtrlKeys = "show-terminal-extra-ctrl-keys";
 

@@ -156,8 +156,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
         mainGetLocalBoolOptionSync(kOptionKeepAwakeDuringOutgoingSessions);
     _showTerminalExtraKeys =
         mainGetLocalBoolOptionSync(kOptionEnableShowTerminalExtraKeys);
-    _mobileImeInput =
-        bind.mainGetLocalOption(key: kOptionMobileImeInput) == 'Y';
+    _mobileImeInput = mainGetLocalBoolOptionSync(kOptionMobileImeInput);
   }
 
   @override
@@ -945,8 +944,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                   : (v) async {
                       await mainSetLocalBoolOption(kOptionMobileImeInput, v);
                       final newValue =
-                          bind.mainGetLocalOption(key: kOptionMobileImeInput) ==
-                              'Y';
+                          mainGetLocalBoolOptionSync(kOptionMobileImeInput);
                       setState(() {
                         _mobileImeInput = newValue;
                       });

@@ -64,11 +64,12 @@ class SoftKeyboardReducer implements SoftKeyboardInterpreter {
         initial: initial,
       );
 
-  /// Android: mirror the field as it is typed, with a diff that also handles
-  /// replacements and edits that are not at the end.
+  /// Android: hold composing text so provisional IME input stays local and
+  /// only committed text is sent, with a diff that handles replacements and
+  /// edits inside paired punctuation.
   factory SoftKeyboardReducer.android(TextEditingValue initial) =>
       SoftKeyboardReducer(
-        policy: ComposingPolicy.forward,
+        policy: ComposingPolicy.hold,
         diff: MirrorSoftKeyboardDiff(),
         initial: initial,
       );

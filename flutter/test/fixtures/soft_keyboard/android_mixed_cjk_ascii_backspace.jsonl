@@ -1,0 +1,10 @@
+{"trace": "soft-keyboard", "v": 1, "level": "full", "platform": "android", "interpreter": "hold+mirror", "synthetic": true, "note": "Hand-written. Mixed CJK, ASCII, Backspace while composing, Backspace after commit, and Return.", "initial": {"lead": 1024, "rest": "", "sel": [1024, 1024], "comp": [-1, -1]}}
+{"n": 1, "lead": 1024, "rest": "RustDesk ", "sel": [1033, 1033], "comp": [-1, -1], "act": [["text", "RustDesk "]]}
+{"n": 2, "lead": 1024, "rest": "RustDesk zhong", "sel": [1038, 1038], "comp": [1033, 1038], "act": []}
+{"n": 3, "lead": 1024, "rest": "RustDesk zhon", "sel": [1037, 1037], "comp": [1033, 1037], "act": []}
+{"n": 4, "lead": 1024, "rest": "RustDesk zhongwen", "sel": [1041, 1041], "comp": [1033, 1041], "act": []}
+{"n": 5, "lead": 1024, "rest": "RustDesk 中文", "sel": [1035, 1035], "comp": [-1, -1], "act": [["text", "中文"]]}
+{"n": 6, "lead": 1024, "rest": "RustDesk 中文123", "sel": [1038, 1038], "comp": [-1, -1], "act": [["text", "123"]]}
+{"n": 7, "lead": 1024, "rest": "RustDesk 中文12", "sel": [1037, 1037], "comp": [-1, -1], "act": [["bs", 1]]}
+{"n": 8, "lead": 1024, "rest": "RustDesk 中", "sel": [1034, 1034], "comp": [-1, -1], "act": [["bs", 3]]}
+{"n": 9, "lead": 1024, "rest": "RustDesk 中文\n", "sel": [1036, 1036], "comp": [-1, -1], "act": [["text", "文"], ["text", "\n"]]}

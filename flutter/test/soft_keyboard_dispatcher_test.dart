@@ -147,4 +147,47 @@ void main() {
     dispatcher.dispatch(const []);
     expect(bridge.log, isEmpty);
   });
+
+  group('shouldUseSoftKeyboardInputString', () {
+    test('routes single non-ASCII characters through sessionInputString', () {
+      for (final ch in [
+        '你',
+        '好',
+        '。',
+        '，',
+        '！',
+        '？',
+        '“',
+        '”',
+        '（',
+        '）',
+        '《',
+        '》',
+        '❤',
+        '☀',
+        'é',
+        'あ',
+        '한',
+      ]) {
+        expect(ch.length, 1, reason: '$ch should be a single UTF-16 code unit');
+        expect(shouldUseSoftKeyboardInputString(ch), isTrue,
+            reason: '$ch must use sessionInputString');
+      }
+    });
+
+    test('routes multi-code-unit strings and emoji through sessionInputString',
+        () {
+      for (final text in ['你好', '“”', '（）', '《》', '😀', '👨‍👩‍👧‍👦', 'ab']) {
+        expect(shouldUseSoftKeyboardInputString(text), isTrue,
+            reason: '$text must use sessionInputString');
+      }
+    });
+
+    test('keeps single ASCII characters on the single-key path', () {
+      for (final ch in ['a', 'Z', '0', ' ', '\n', '!', '~', '\x7f', '']) {
+        expect(shouldUseSoftKeyboardInputString(ch), isFalse,
+            reason: '$ch should not use sessionInputString');
+      }
+    });
+  });
 }

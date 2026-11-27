@@ -301,6 +301,20 @@ void main() {
     expect(controller.value, TextEditingValue(text: sentinel));
   });
 
+  testWidgets('Android composing text is dropped when the field loses focus',
+      (tester) async {
+    await pumpField(tester, SoftKeyboardReducer.android);
+
+    await type(tester, ev('ab'));
+    await type(tester, ev('ab[nihao]'));
+    expect(out, ['ab']);
+
+    focusNode.unfocus();
+    await tester.pump();
+    expect(out, ['ab']);
+    expect(controller.value, TextEditingValue(text: sentinel));
+  });
+
   for (final (name, create) in <(String, _Create)>[
     ('iOS interpreter', SoftKeyboardReducer.ios),
     ('Android interpreter', SoftKeyboardReducer.android),

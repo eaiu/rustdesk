@@ -87,16 +87,13 @@ SoftKeyboardInterpreter interpreterByName(
     case 'hold+tail':
       return SoftKeyboardReducer.ios(initial);
     case 'forward+mirror':
-      return SoftKeyboardReducer.android(initial);
-    case 'hold+mirror':
-      // Not used by the app. Holding composing text on Android needs a way
-      // to tell a keyboard that only composes real compositions from one
-      // that also composes plain words.
       return SoftKeyboardReducer(
-        policy: ComposingPolicy.hold,
+        policy: ComposingPolicy.forward,
         diff: MirrorSoftKeyboardDiff(),
         initial: initial,
       );
+    case 'hold+mirror':
+      return SoftKeyboardReducer.android(initial);
   }
   throw ArgumentError.value(name, 'name', 'unknown soft keyboard interpreter');
 }

@@ -5,6 +5,18 @@ import 'package:flutter/foundation.dart';
 
 import 'soft_keyboard_actions.dart';
 
+/// Whether soft keyboard [text] must be sent via `sessionInputString`
+/// (`KeyEvent.seq`) instead of the single-key path (`inputKey`).
+///
+/// Any multi-code-unit string or any non-ASCII character (CJK hanzi, fullwidth
+/// punctuation, BMP emoji, etc.) must go through the Unicode text path rather
+/// than physical keycode lookup.
+bool shouldUseSoftKeyboardInputString(String text) {
+  if (text.length > 1) return true;
+  if (text.length == 1) return text.codeUnitAt(0) > 0x7F;
+  return false;
+}
+
 /// Sends the remote operations among soft keyboard actions one at a time, in
 /// order.
 ///

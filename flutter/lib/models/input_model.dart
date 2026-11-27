@@ -1596,7 +1596,20 @@ class InputModel {
     }
   }
 
+  /// Releases tracked modifier key-downs and clears local modifier state.
+  ///
+  /// Called on mobile backgrounding, window unfocus, and session teardown so
+  /// held modifiers (e.g. Shift, #16049) cannot stay stuck on the remote host.
+  void releaseAllKeys() {
+    toReleaseKeys.release(handleKeyEvent);
+    toReleaseRawKeys.release(handleRawKeyEvent);
+    toReleaseKeys.reset();
+    toReleaseRawKeys.reset();
+    resetModifiers();
+  }
+
   void onWindowBlur() {
+    releaseAllKeys();
     _relativeMouse.onWindowBlur();
   }
 

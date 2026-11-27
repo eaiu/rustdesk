@@ -181,20 +181,53 @@ void main() {
           ['ㅁ', '<BS>', '마', '<BS>', '만', '<BS>', '마나']);
     });
 
-    test('a syllable is replaced whether or not it is marked as composing', () {
-      expect(typed(newAndroid(), ['[ㅁ]', '[마]', '[만]', '만[ㄴ]']),
-          ['ㅁ', '<BS>', '마', '<BS>', '만', 'ㄴ']);
+    test('a composing syllable is held until committed', () {
+      expect(typed(newAndroid(), ['[ㅁ]', '[마]', '[만]', '만[ㄴ]', '만나']),
+          ['만', '나']);
     });
 
-    test('composing letters are replaced by the committed text', () {
+    test('composing pinyin is held and only committed hanzi is sent', () {
       expect(
           typed(newAndroid(),
               ['[n]', '[ni]', '[nih]', '[niha]', '[nihao]', '你好']),
-          ['n', 'i', 'h', 'a', 'o', '<BS*5>', '你好']);
+          ['你好']);
+    });
+
+    test('equal-length pinyin replacement commits cleanly', () {
+      expect(typed(newAndroid(), ['[n]', '[ni]', '你好']), ['你好']);
+      expect(typed(newAndroid(), ['ni', '你好']), ['ni', '<BS*2>', '你好']);
+    });
+
+    test('single hanzi commit isolates composing pinyin', () {
+      expect(typed(newAndroid(), ['[n]', '[ni]', '你']), ['你']);
     });
 
     test('a word replaced by a suggestion', () {
-      expect(typed(newAndroid(), ['[teh]', 'the ']), ['teh', '<BS*2>', 'he ']);
+      expect(typed(newAndroid(), ['[teh]', 'the ']), ['the ']);
+      expect(typed(newAndroid(), ['teh', 'the ']), ['teh', '<BS*2>', 'he ']);
+    });
+
+    test('CJK paired punctuation isolates composing text inside each pair', () {
+      expect(typed(newAndroid(), ['“|”', '“[nihao]|”', '“你好|”']),
+          ['“”', '<BS>', '你好”']);
+      expect(typed(newAndroid(), ['（|）', '（[zhong]|）', '（中|）']),
+          ['（）', '<BS>', '中）']);
+      expect(typed(newAndroid(), ['《|》', '《[shuming]|》', '《书名|》']),
+          ['《》', '<BS>', '书名》']);
+    });
+
+    test('mixed CJK, ASCII, and Backspace keep remote text exact', () {
+      expect(
+          typed(newAndroid(), [
+            'ab ',
+            'ab [ni]',
+            'ab [nihao]',
+            'ab 你好',
+            'ab 你',
+            'ab 你!',
+            'ab 你!\n',
+          ]),
+          ['ab ', '你好', '<BS>', '!', '\n']);
     });
 
     test('text inserted inside a pair of quotes (#16535)', () {
@@ -501,7 +534,7 @@ void main() {
               .name;
       expect(name(isIOS: true, useReducer: true), 'hold+tail');
       expect(name(isIOS: true, useReducer: false), 'legacy-ios');
-      expect(name(isIOS: false, useReducer: true), 'forward+mirror');
+      expect(name(isIOS: false, useReducer: true), 'hold+mirror');
       expect(name(isIOS: false, useReducer: false), 'legacy-android');
     });
   });

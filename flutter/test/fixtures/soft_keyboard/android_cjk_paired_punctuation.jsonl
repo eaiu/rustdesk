@@ -1,0 +1,10 @@
+{"trace": "soft-keyboard", "v": 1, "level": "full", "platform": "android", "interpreter": "hold+mirror", "synthetic": true, "note": "Hand-written. CJK paired punctuation (“”, （）, 《》) with composing Pinyin committed inside each pair.", "initial": {"lead": 1024, "rest": "", "sel": [1024, 1024], "comp": [-1, -1]}}
+{"n": 1, "lead": 1024, "rest": "“”", "sel": [1025, 1025], "comp": [-1, -1], "act": [["text", "“”"]]}
+{"n": 2, "lead": 1024, "rest": "“nihao”", "sel": [1030, 1030], "comp": [1025, 1030], "act": []}
+{"n": 3, "lead": 1024, "rest": "“你好”", "sel": [1027, 1027], "comp": [-1, -1], "act": [["bs", 1], ["text", "你好”"]]}
+{"n": 4, "lead": 1024, "rest": "“你好”（）", "sel": [1029, 1029], "comp": [-1, -1], "act": [["text", "（）"]]}
+{"n": 5, "lead": 1024, "rest": "“你好”（zhong）", "sel": [1034, 1034], "comp": [1029, 1034], "act": []}
+{"n": 6, "lead": 1024, "rest": "“你好”（中）", "sel": [1030, 1030], "comp": [-1, -1], "act": [["bs", 1], ["text", "中）"]]}
+{"n": 7, "lead": 1024, "rest": "“你好”（中）《》", "sel": [1032, 1032], "comp": [-1, -1], "act": [["text", "《》"]]}
+{"n": 8, "lead": 1024, "rest": "“你好”（中）《shu》", "sel": [1035, 1035], "comp": [1032, 1035], "act": []}
+{"n": 9, "lead": 1024, "rest": "“你好”（中）《书名》", "sel": [1034, 1034], "comp": [-1, -1], "act": [["bs", 1], ["text", "书名》"]]}

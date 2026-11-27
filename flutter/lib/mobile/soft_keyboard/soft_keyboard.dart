@@ -19,11 +19,8 @@ export 'soft_keyboard_input.dart';
 export 'soft_keyboard_reducer.dart';
 export 'soft_keyboard_trace.dart';
 
-/// The interpreter for a platform: the old handler, or, when [useReducer] is
-/// set, the one that knows about composing text.
-///
-/// The old handlers are the default on both platforms. The new ones have not
-/// been run on a device.
+/// The interpreter for a platform: the composing-aware reducer when
+/// [useReducer] is set, or the legacy handler as fallback.
 SoftKeyboardInterpreter createSoftKeyboardInterpreter({
   required bool isIOS,
   required bool useReducer,

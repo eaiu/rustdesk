@@ -121,7 +121,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     sentinel: initText,
     createInterpreter: (initial) => createSoftKeyboardInterpreter(
       isIOS: isIOS,
-      useReducer: bind.mainGetLocalOption(key: kOptionMobileImeInput) == 'Y',
+      useReducer: mainGetLocalBoolOptionSync(kOptionMobileImeInput),
       initial: initial,
     ),
     dispatcher: SoftKeyboardDispatcher(
@@ -217,6 +217,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     // down. The reconnect then re-attaches to the leaked session and is stuck on
     // "Connecting...". Dispatching it here makes teardown happen synchronously on
     // pop; the `sessionClose` in `gFFI.close()` becomes a no-op once removed.
+    inputModel.releaseAllKeys();
     unawaited(bind.sessionClose(sessionId: sessionId));
     // https://github.com/flutter/flutter/issues/64935
     super.dispose();
@@ -249,6 +250,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       trySyncClipboard();
+    } else if (state == AppLifecycleState.inactive) {
+      inputModel.releaseAllKeys();
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      inputModel.releaseAllKeys();
+      _softKeyboardInput.refill();
     }
   }
 
@@ -342,10 +350,14 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     setState(() {});
   }
 
-  // Text from the mobile virtual keyboard: a single character goes out as a
-  // key, anything longer as a string.
+  // Text from the mobile virtual keyboard: single ASCII characters go out as a
+  // key; multi-code-unit strings and any non-ASCII character (CJK hanzi,
+  // fullwidth punctuation, emoji, etc.) always go through sessionInputString.
   Future<void> _sendSoftKeyboardText(String text) {
-    if (text.length > 1) {
+    if (!inputModel.keyboardInputAllowed || text.isEmpty) {
+      return Future<void>.value();
+    }
+    if (shouldUseSoftKeyboardInputString(text)) {
       return bind.sessionInputString(sessionId: sessionId, value: text);
     }
     return inputChar(text);
