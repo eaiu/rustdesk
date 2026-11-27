@@ -302,347 +302,620 @@ extern "C" bool MacSetMode(CGDirectDisplayID display, uint32_t width, uint32_t h
     return ret;
 }
 
+#import <Carbon/Carbon.h>
+#include <atomic>
+
+typedef void (*MacPrivacyModeExitCallback)(int32_t reason);
+
+static const int32_t MAC_PRIVACY_EXIT_LOCAL_ESCAPE = 1;
+static const int32_t MAC_PRIVACY_EXIT_ERROR = 2;
+
+// Default local escape hotkey: Ctrl + Option + Command + P.
+static const CGKeyCode PRIVACY_ESCAPE_KEYCODE = kVK_ANSI_P;
+static const CGEventFlags PRIVACY_ESCAPE_REQUIRED_MODIFIERS =
+    kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskCommand;
+static const CGEventFlags PRIVACY_ESCAPE_CHECKED_MODIFIERS =
+    kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskCommand |
+    kCGEventFlagMaskShift;
+static const UInt32 PRIVACY_ESCAPE_HOTKEY_SIGNATURE = 'RDPV';
+static const UInt32 PRIVACY_ESCAPE_HOTKEY_ID = 1;
+
 static CFMachPortRef g_eventTap = NULL;
 static CFRunLoopSourceRef g_runLoopSource = NULL;
+static EventHotKeyRef g_escapeHotKeyRef = NULL;
+static EventHandlerRef g_escapeHotKeyHandler = NULL;
+static EventHandlerUPP g_escapeHotKeyUPP = NULL;
 static std::mutex g_privacyModeMutex;
 static bool g_privacyModeActive = false;
+static std::atomic<bool> g_privacyModeActiveAtomic(false);
+static std::atomic<uint64_t> g_privacySessionGen(0);
+static MacPrivacyModeExitCallback g_privacyModeExitCallback = nullptr;
 
-// Flag to request asynchronous shutdown of privacy mode.
-// This is set by DisplayReconfigurationCallback when an error occurs, instead of calling
-// TurnOffPrivacyModeInternal() directly from within the callback. This avoids potential
-// issues with unregistering a callback from within itself, which is not explicitly
-// guaranteed to be safe by Apple documentation.
-static bool g_privacyModeShutdownRequested = false;
+// Flag to deduplicate asynchronous shutdown requests (from local escape hotkey or fatal errors).
+static std::atomic<bool> g_privacyModeShutdownRequested(false);
 
-// Timestamp of the last display reconfiguration event (in milliseconds).
-// Used for debouncing rapid successive changes (e.g., multiple resolution changes).
-static uint64_t g_lastReconfigTimestamp = 0;
+// Flag to coalesce rapid screen parameter / display reconfiguration refreshes.
+static std::atomic<bool> g_screenRefreshScheduled(false);
 
-// Flag indicating whether a delayed blackout reapplication is already scheduled.
-// Prevents multiple concurrent delayed tasks from being created.
-static bool g_blackoutReapplicationScheduled = false;
-
-// Use CFStringRef (UUID) as key instead of CGDirectDisplayID for stability across reconnections
-// CGDirectDisplayID can change when displays are reconnected, but UUID remains stable
-static std::map<std::string, std::vector<CGGammaValue>> g_originalGammas;
+// Per-display fullscreen NSWindowSharingNone privacy overlay windows (owned/+1 retained under MRC).
+static std::map<CGDirectDisplayID, NSWindow*> g_overlayWindows;
+static id g_screenParamsObserver = nil;
+static dispatch_source_t g_levelWatchdogTimer = NULL;
+static int32_t g_overlayBaseLevel = 0;
+static int32_t g_overlayWindowLevel = 0;
 
 // The event source user data value used by enigo library for injected events.
 // This allows us to distinguish remote input (which should be allowed) from local physical input.
 // See: libs/enigo/src/macos/macos_impl.rs - ENIGO_INPUT_EXTRA_VALUE
 static const int64_t ENIGO_INPUT_EXTRA_VALUE = 100;
 
-// Duration in milliseconds to monitor and enforce blackout after display reconfiguration.
-// macOS may restore default gamma (via ColorSync) at unpredictable times after display changes,
-// so we need to actively monitor and reapply blackout during this period.
-static const int64_t DISPLAY_RECONFIG_MONITOR_DURATION_MS = 5000;
-
-// Interval in milliseconds between gamma checks during the monitoring period.
-static const int64_t GAMMA_CHECK_INTERVAL_MS = 200;
-
-// Helper function to get UUID string from DisplayID
-static std::string GetDisplayUUID(CGDirectDisplayID displayId) {
-    CFUUIDRef uuid = CGDisplayCreateUUIDFromDisplayID(displayId);
-    if (uuid == NULL) {
-        return "";
-    }
-    CFStringRef uuidStr = CFUUIDCreateString(kCFAllocatorDefault, uuid);
-    CFRelease(uuid);
-    if (uuidStr == NULL) {
-        return "";
-    }
-    char buffer[128];
-    if (CFStringGetCString(uuidStr, buffer, sizeof(buffer), kCFStringEncodingUTF8)) {
-        CFRelease(uuidStr);
-        return std::string(buffer);
-    }
-    CFRelease(uuidStr);
-    return "";
-}
-
-// Helper function to find DisplayID by UUID from current online displays
-static CGDirectDisplayID FindDisplayIdByUUID(const std::string& targetUuid) {
-    uint32_t count = 0;
-    CGGetOnlineDisplayList(0, NULL, &count);
-    if (count == 0) return kCGNullDirectDisplay;
-    
-    std::vector<CGDirectDisplayID> displays(count);
-    CGGetOnlineDisplayList(count, displays.data(), &count);
-    
-    for (uint32_t i = 0; i < count; i++) {
-        std::string uuid = GetDisplayUUID(displays[i]);
-        if (uuid == targetUuid) {
-            return displays[i];
-        }
-    }
-    return kCGNullDirectDisplay;
-}
-
-// Helper function to restore gamma values for all displays in g_originalGammas.
-// Returns true if all displays were restored successfully, false if any failed.
-// Note: This function does NOT clear g_originalGammas - caller should do that if needed.
-static bool RestoreAllGammas() {
-    bool allSuccess = true;
-    for (auto const& [uuid, gamma] : g_originalGammas) {
-        CGDirectDisplayID d = FindDisplayIdByUUID(uuid);
-        if (d == kCGNullDirectDisplay) {
-            NSLog(@"Display with UUID %s no longer online, skipping gamma restore", uuid.c_str());
-            continue;
-        }
-        
-        uint32_t sampleCount = gamma.size() / 3;
-        if (sampleCount > 0) {
-            const CGGammaValue* red = gamma.data();
-            const CGGammaValue* green = red + sampleCount;
-            const CGGammaValue* blue = green + sampleCount;
-            CGError error = CGSetDisplayTransferByTable(d, sampleCount, red, green, blue);
-            if (error != kCGErrorSuccess) {
-                NSLog(@"Failed to restore gamma for display (ID: %u, UUID: %s, error: %d)", (unsigned)d, uuid.c_str(), error);
-                allSuccess = false;
-            }
-        }
-    }
-    return allSuccess;
-}
-
-// Helper function to apply blackout to a single display
-static bool ApplyBlackoutToDisplay(CGDirectDisplayID display) {
-    uint32_t capacity = CGDisplayGammaTableCapacity(display);
-    if (capacity > 0) {
-        std::vector<CGGammaValue> zeros(capacity, 0.0f);
-        CGError error = CGSetDisplayTransferByTable(display, capacity, zeros.data(), zeros.data(), zeros.data());
-        if (error != kCGErrorSuccess) {
-            NSLog(@"ApplyBlackoutToDisplay: Failed to set gamma for display %u (error %d)", (unsigned)display, error);
-            return false;
-        }
-        return true;
-    }
-    NSLog(@"ApplyBlackoutToDisplay: Display %u has zero gamma table capacity, blackout not supported", (unsigned)display);
-    return false;
-}
+static const uint64_t SCREEN_REFRESH_DEBOUNCE_MS = 150;
+static const uint64_t LEVEL_WATCHDOG_INTERVAL_MS = 1000;
+static const uint64_t LEVEL_WATCHDOG_LEEWAY_MS = 200;
 
 // Forward declaration - defined later in the file
-// Must be called while holding g_privacyModeMutex
+// Must be called on the main thread while holding g_privacyModeMutex
 static bool TurnOffPrivacyModeInternal();
 
-// Helper function to schedule asynchronous shutdown of privacy mode.
-// This is called from DisplayReconfigurationCallback when an error occurs,
-// instead of calling TurnOffPrivacyModeInternal() directly. This avoids
-// potential issues with unregistering a callback from within itself.
-// Note: This function should be called while holding g_privacyModeMutex.
-static void ScheduleAsyncPrivacyModeShutdown(const char* reason) {
-    if (g_privacyModeShutdownRequested) {
-        // Already requested, no need to schedule again
+extern "C" void MacSetPrivacyModeExitCallback(MacPrivacyModeExitCallback callback) {
+    std::lock_guard<std::mutex> lock(g_privacyModeMutex);
+    g_privacyModeExitCallback = callback;
+}
+
+extern "C" bool MacIsPrivacyModeActive() {
+    return g_privacyModeActiveAtomic.load(std::memory_order_acquire);
+}
+
+// Requests asynchronous privacy mode teardown on the main queue and notifies Rust
+// on a background queue after releasing g_privacyModeMutex to avoid lock-order deadlocks.
+// Safe to call from event tap / hotkey / display callbacks without holding g_privacyModeMutex.
+static void RequestAsyncPrivacyModeExit(int32_t exitReason, const char* logReason) {
+    if (!g_privacyModeActiveAtomic.load(std::memory_order_acquire)) {
         return;
     }
-    g_privacyModeShutdownRequested = true;
-    NSLog(@"Privacy mode shutdown requested: %s", reason);
-    
-    // Schedule the actual shutdown on the main queue asynchronously
-    // This ensures we're outside the callback when we unregister it
+    uint64_t targetGen = g_privacySessionGen.load(std::memory_order_acquire);
+    if (g_privacyModeShutdownRequested.exchange(true, std::memory_order_acq_rel)) {
+        return;
+    }
+    NSLog(@"Privacy mode shutdown requested (%s, reason=%d)", logReason, exitReason);
+
     dispatch_async(dispatch_get_main_queue(), ^{
-        std::lock_guard<std::mutex> lock(g_privacyModeMutex);
-        if (g_privacyModeShutdownRequested && g_privacyModeActive) {
-            NSLog(@"Executing deferred privacy mode shutdown");
-            TurnOffPrivacyModeInternal();
+        MacPrivacyModeExitCallback callback = nullptr;
+        bool didTurnOff = false;
+        {
+            std::lock_guard<std::mutex> lock(g_privacyModeMutex);
+            if (g_privacyModeActive &&
+                g_privacySessionGen.load(std::memory_order_acquire) == targetGen) {
+                NSLog(@"Executing deferred privacy mode shutdown (reason=%d)", exitReason);
+                TurnOffPrivacyModeInternal();
+                didTurnOff = true;
+                callback = g_privacyModeExitCallback;
+            }
+            if (g_privacySessionGen.load(std::memory_order_acquire) == targetGen) {
+                g_privacyModeShutdownRequested.store(false, std::memory_order_release);
+            }
         }
-        g_privacyModeShutdownRequested = false;
+        if (didTurnOff && callback != nullptr) {
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                callback(exitReason);
+            });
+        }
     });
 }
 
-// Helper function to apply blackout to all online displays.
-// Must be called while holding g_privacyModeMutex.
-static void ApplyBlackoutToAllDisplays() {
-    uint32_t onlineCount = 0;
-    CGGetOnlineDisplayList(0, NULL, &onlineCount);
-    std::vector<CGDirectDisplayID> onlineDisplays(onlineCount);
-    CGGetOnlineDisplayList(onlineCount, onlineDisplays.data(), &onlineCount);
-    
-    for (uint32_t i = 0; i < onlineCount; i++) {
-        ApplyBlackoutToDisplay(onlineDisplays[i]);
+static CGDirectDisplayID GetScreenDisplayID(NSScreen *screen) {
+    if (screen == nil) {
+        return kCGNullDirectDisplay;
     }
+    NSDictionary *deviceDescription = [screen deviceDescription];
+    NSNumber *screenNumber = [deviceDescription objectForKey:@"NSScreenNumber"];
+    return screenNumber != nil ? (CGDirectDisplayID)[screenNumber unsignedIntValue] : kCGNullDirectDisplay;
 }
 
-// Helper function to get current timestamp in milliseconds
-static uint64_t GetCurrentTimestampMs() {
-    return (uint64_t)(CFAbsoluteTimeGetCurrent() * 1000.0);
+static bool GetCFDictionaryInt64(CFDictionaryRef dict, CFStringRef key, int64_t *outValue) {
+    CFTypeRef raw = CFDictionaryGetValue(dict, key);
+    if (raw == NULL || CFGetTypeID(raw) != CFNumberGetTypeID()) {
+        return false;
+    }
+    return CFNumberGetValue((CFNumberRef)raw, kCFNumberSInt64Type, outValue);
 }
 
-// Helper function to check if a display's gamma is currently blacked out (all zeros).
-// Returns true if gamma appears to be blacked out, false otherwise.
-static bool IsDisplayBlackedOut(CGDirectDisplayID display) {
-    uint32_t capacity = CGDisplayGammaTableCapacity(display);
-    if (capacity == 0) {
-        return true; // Can't check, assume it's fine
+static bool GetCFDictionaryDouble(CFDictionaryRef dict, CFStringRef key, double *outValue) {
+    CFTypeRef raw = CFDictionaryGetValue(dict, key);
+    if (raw == NULL || CFGetTypeID(raw) != CFNumberGetTypeID()) {
+        return false;
     }
-    
-    std::vector<CGGammaValue> red(capacity), green(capacity), blue(capacity);
-    uint32_t sampleCount = 0;
-    if (CGGetDisplayTransferByTable(display, capacity, red.data(), green.data(), blue.data(), &sampleCount) != kCGErrorSuccess) {
-        return true; // Can't read, assume it's fine
+    return CFNumberGetValue((CFNumberRef)raw, kCFNumberDoubleType, outValue);
+}
+
+// Ensures fullscreen overlays cover menu bar / notch areas without AppKit frame clamping
+// and never steal keyboard focus from underlying apps during remote control.
+@interface RustDeskPrivacyOverlayWindow : NSWindow
+@end
+
+@implementation RustDeskPrivacyOverlayWindow
+- (NSRect)constrainFrameRect:(NSRect)frameRect toScreen:(NSScreen *)screen {
+    (void)screen;
+    return frameRect;
+}
+
+- (BOOL)canBecomeKeyWindow {
+    return NO;
+}
+
+- (BOOL)canBecomeMainWindow {
+    return NO;
+}
+@end
+
+// Creates a borderless fullscreen overlay window with NSWindowSharingNone so screen capture
+// continues seeing the real desktop while local screens show the blackout shield.
+// Returns a +1 retained NSWindow (caller owns release under MRC).
+static NSWindow* CreatePrivacyOverlayWindowForScreen(NSScreen *screen, int32_t level) {
+    NSRect screenFrame = [screen frame];
+    // initWithContentRect:...:screen: interprets contentRect relative to screen's origin.
+    NSRect localContentRect = NSMakeRect(0, 0, screenFrame.size.width, screenFrame.size.height);
+    NSWindow *window = [[RustDeskPrivacyOverlayWindow alloc]
+        initWithContentRect:localContentRect
+                  styleMask:NSWindowStyleMaskBorderless
+                    backing:NSBackingStoreBuffered
+                      defer:NO
+                     screen:screen];
+    if (window == nil) {
+        return nil;
     }
-    
-    // Check if all values are zero (or very close to zero)
-    for (uint32_t i = 0; i < sampleCount; i++) {
-        if (red[i] > 0.01f || green[i] > 0.01f || blue[i] > 0.01f) {
-            return false; // Not blacked out
+
+    [window setFrame:screenFrame display:NO];
+    [window setBackgroundColor:[NSColor blackColor]];
+    [window setOpaque:YES];
+    [window setHasShadow:NO];
+    [window setLevel:(NSWindowLevel)level];
+    [window setSharingType:NSWindowSharingNone];
+    // Remote input (ENIGO_INPUT_EXTRA_VALUE) allowed through CGEventTap must reach underlying
+    // windows, while ordinary local physical mouse/keyboard input is blocked by CGEventTap.
+    [window setIgnoresMouseEvents:YES];
+    [window setCollectionBehavior:(NSWindowCollectionBehaviorCanJoinAllSpaces |
+                                   NSWindowCollectionBehaviorStationary |
+                                   NSWindowCollectionBehaviorIgnoresCycle |
+                                   NSWindowCollectionBehaviorFullScreenAuxiliary)];
+    [window setReleasedWhenClosed:NO];
+    [window setAnimationBehavior:NSWindowAnimationBehaviorNone];
+
+    NSView *contentView = [window contentView];
+    if (contentView != nil) {
+        [contentView setWantsLayer:YES];
+        if ([contentView layer] != nil) {
+            [[contentView layer] setBackgroundColor:[[NSColor blackColor] CGColor]];
         }
+
+        NSTextField *hintLabel = [[NSTextField alloc] initWithFrame:NSZeroRect];
+        [hintLabel setStringValue:@"Remote control active\nPress Ctrl + Option + Cmd + P to exit privacy mode"];
+        [hintLabel setBezeled:NO];
+        [hintLabel setDrawsBackground:NO];
+        [hintLabel setEditable:NO];
+        [hintLabel setSelectable:NO];
+        [hintLabel setAlignment:NSTextAlignmentCenter];
+        [hintLabel setTextColor:[NSColor colorWithCalibratedWhite:0.78 alpha:1.0]];
+        [hintLabel setFont:[NSFont systemFontOfSize:20.0 weight:NSFontWeightMedium]];
+        [hintLabel setLineBreakMode:NSLineBreakByWordWrapping];
+        [hintLabel setUsesSingleLineMode:NO];
+        [hintLabel setMaximumNumberOfLines:0];
+        [hintLabel setTranslatesAutoresizingMaskIntoConstraints:NO];
+        [contentView addSubview:hintLabel];
+        [NSLayoutConstraint activateConstraints:@[
+            [hintLabel.centerXAnchor constraintEqualToAnchor:contentView.centerXAnchor],
+            [hintLabel.centerYAnchor constraintEqualToAnchor:contentView.centerYAnchor],
+            [hintLabel.leadingAnchor constraintGreaterThanOrEqualToAnchor:contentView.leadingAnchor constant:48.0],
+            [hintLabel.trailingAnchor constraintLessThanOrEqualToAnchor:contentView.trailingAnchor constant:-48.0],
+        ]];
+        [hintLabel release];
     }
-    return true;
+
+    return window;
 }
 
-// Internal function that monitors and enforces blackout for a period after display reconfiguration.
-// This function checks gamma values periodically and reapplies blackout if needed.
-// Must NOT be called while holding g_privacyModeMutex (it acquires the lock internally).
-static void RunBlackoutMonitor() {
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(GAMMA_CHECK_INTERVAL_MS * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
-        std::lock_guard<std::mutex> lock(g_privacyModeMutex);
-        
-        if (!g_privacyModeActive) {
-            g_blackoutReapplicationScheduled = false;
+enum OverlaySyncResult {
+    OVERLAY_SYNC_OK,
+    OVERLAY_SYNC_NO_SCREENS,
+    OVERLAY_SYNC_CREATE_FAILED,
+};
+
+// Reconciles overlay windows with current NSScreen list: updates frames in place for existing
+// displays, creates windows for newly attached displays, and closes removed display windows.
+// Must be called on the main thread while holding g_privacyModeMutex.
+static OverlaySyncResult SyncOverlayWindowsOnMainThread() {
+    if (![NSThread isMainThread]) {
+        NSLog(@"SyncOverlayWindowsOnMainThread must be called on the main thread");
+        return OVERLAY_SYNC_CREATE_FAILED;
+    }
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        NSArray<NSScreen *> *screens = [NSScreen screens];
+        std::set<CGDirectDisplayID> activeDisplayIds;
+
+        for (NSScreen *screen in screens) {
+            CGDirectDisplayID displayId = GetScreenDisplayID(screen);
+            if (displayId == kCGNullDirectDisplay) {
+                continue;
+            }
+            activeDisplayIds.insert(displayId);
+
+            auto it = g_overlayWindows.find(displayId);
+            if (it != g_overlayWindows.end()) {
+                NSWindow *existing = it->second;
+                NSRect targetFrame = [screen frame];
+                if (!NSEqualRects([existing frame], targetFrame)) {
+                    [existing setFrame:targetFrame display:YES];
+                }
+                if ([existing level] != (NSWindowLevel)g_overlayWindowLevel) {
+                    [existing setLevel:(NSWindowLevel)g_overlayWindowLevel];
+                }
+                [existing orderFrontRegardless];
+            } else {
+                NSWindow *window = CreatePrivacyOverlayWindowForScreen(screen, g_overlayWindowLevel);
+                if (window == nil) {
+                    NSLog(@"MacSetPrivacyMode: Failed to create overlay window for display %u", (unsigned)displayId);
+                    return OVERLAY_SYNC_CREATE_FAILED;
+                }
+                g_overlayWindows[displayId] = window;
+                [window orderFrontRegardless];
+            }
+        }
+
+        for (auto it = g_overlayWindows.begin(); it != g_overlayWindows.end(); ) {
+            if (activeDisplayIds.find(it->first) == activeDisplayIds.end()) {
+                NSWindow *window = it->second;
+                [window orderOut:nil];
+                [window close];
+                [window release];
+                it = g_overlayWindows.erase(it);
+            } else {
+                ++it;
+            }
+        }
+
+        return g_overlayWindows.empty() ? OVERLAY_SYNC_NO_SCREENS : OVERLAY_SYNC_OK;
+    }
+}
+
+// Must be called on the main thread while holding g_privacyModeMutex.
+static void TeardownOverlayWindowsOnMainThread() {
+    if (![NSThread isMainThread]) {
+        NSLog(@"TeardownOverlayWindowsOnMainThread must be called on the main thread");
+        return;
+    }
+    @autoreleasepool {
+        for (auto &entry : g_overlayWindows) {
+            NSWindow *window = entry.second;
+            if (window != nil) {
+                [window orderOut:nil];
+                [window close];
+                [window release];
+            }
+        }
+        g_overlayWindows.clear();
+    }
+}
+
+// Checks on-screen windows via CGWindowListCopyWindowInfo and elevates overlay windows
+// to maxLevel + 1 (or re-orders them front) if any visible competing window appears above them.
+// Must be called on the main thread while holding g_privacyModeMutex.
+static void ProtectOverlayWindowLevelOnMainThread() {
+    if (![NSThread isMainThread] || !g_privacyModeActive || g_overlayWindows.empty()) {
+        return;
+    }
+
+    @autoreleasepool {
+        std::set<CGWindowID> overlayWindowIds;
+        for (const auto &entry : g_overlayWindows) {
+            if (entry.second != nil) {
+                NSInteger num = [entry.second windowNumber];
+                if (num > 0) {
+                    overlayWindowIds.insert((CGWindowID)num);
+                }
+            }
+        }
+        if (overlayWindowIds.empty()) {
             return;
         }
-        
-        uint64_t now = GetCurrentTimestampMs();
-        
-        // Calculate effective end time based on the last reconfig event
-        uint64_t effectiveEndTime = g_lastReconfigTimestamp + DISPLAY_RECONFIG_MONITOR_DURATION_MS;
-        
-        // Check all displays and reapply blackout if any has been restored
-        uint32_t onlineCount = 0;
-        CGGetOnlineDisplayList(0, NULL, &onlineCount);
-        std::vector<CGDirectDisplayID> onlineDisplays(onlineCount);
-        CGGetOnlineDisplayList(onlineCount, onlineDisplays.data(), &onlineCount);
-        
-        bool needsReapply = false;
-        for (uint32_t i = 0; i < onlineCount; i++) {
-            if (!IsDisplayBlackedOut(onlineDisplays[i])) {
-                needsReapply = true;
+
+        CFArrayRef windowList = CGWindowListCopyWindowInfo(
+            kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+            kCGNullWindowID
+        );
+        if (windowList == NULL) {
+            return;
+        }
+
+        bool competingWindowAbove = false;
+        size_t overlaysSeen = 0;
+        CFIndex count = CFArrayGetCount(windowList);
+        for (CFIndex i = 0; i < count; i++) {
+            CFTypeRef item = CFArrayGetValueAtIndex(windowList, i);
+            if (item == NULL || CFGetTypeID(item) != CFDictionaryGetTypeID()) {
+                continue;
+            }
+            CFDictionaryRef info = (CFDictionaryRef)item;
+            int64_t windowNum = 0;
+            if (!GetCFDictionaryInt64(info, kCGWindowNumber, &windowNum) || windowNum <= 0) {
+                continue;
+            }
+            if (overlayWindowIds.find((CGWindowID)windowNum) != overlayWindowIds.end()) {
+                overlaysSeen++;
+                if (overlaysSeen >= overlayWindowIds.size()) {
+                    break;
+                }
+                continue;
+            }
+
+            double alpha = 1.0;
+            if (GetCFDictionaryDouble(info, kCGWindowAlpha, &alpha) && alpha <= 0.0) {
+                continue;
+            }
+
+            int64_t layer = 0;
+            if (GetCFDictionaryInt64(info, kCGWindowLayer, &layer) &&
+                layer >= g_overlayWindowLevel &&
+                layer <= (int64_t)g_overlayBaseLevel + 1) {
+                competingWindowAbove = true;
                 break;
             }
         }
-        
-        if (needsReapply) {
-            NSLog(@"Gamma was restored by system, reapplying blackout");
-            ApplyBlackoutToAllDisplays();
-        }
-        
-        // Continue monitoring if we haven't reached the end time
-        if (now < effectiveEndTime) {
-            RunBlackoutMonitor();
-        } else {
-            NSLog(@"Blackout monitoring period ended");
-            g_blackoutReapplicationScheduled = false;
-        }
-    });
-}
 
-// Helper function to start monitoring and enforcing blackout after display reconfiguration.
-// This is used after display reconfiguration events because macOS may restore
-// default gamma (via ColorSync) at unpredictable times after display changes.
-// Note: This function should be called while holding g_privacyModeMutex.
-static void ScheduleDelayedBlackoutReapplication(const char* reason) {
-    // Update timestamp to current time
-    g_lastReconfigTimestamp = GetCurrentTimestampMs();
-    
-    NSLog(@"Starting blackout monitor: %s", reason);
-    
-    // Only schedule if not already scheduled
-    if (!g_blackoutReapplicationScheduled) {
-        g_blackoutReapplicationScheduled = true;
-        RunBlackoutMonitor();
+        CFRelease(windowList);
+
+        if (competingWindowAbove) {
+            int32_t upgradedLevel = g_overlayBaseLevel + 1;
+            bool levelUpgraded = (g_overlayWindowLevel < upgradedLevel);
+            if (levelUpgraded) {
+                g_overlayWindowLevel = upgradedLevel;
+                NSLog(@"Privacy overlay detected competing max-level window; raising overlay level to %d",
+                      g_overlayWindowLevel);
+            }
+            for (const auto &entry : g_overlayWindows) {
+                NSWindow *window = entry.second;
+                if (window != nil) {
+                    if ([window level] != (NSWindowLevel)g_overlayWindowLevel) {
+                        [window setLevel:(NSWindowLevel)g_overlayWindowLevel];
+                    }
+                    [window orderFrontRegardless];
+                }
+            }
+        }
     }
-    // If already scheduled, the running monitor will see the updated timestamp
-    // and extend its monitoring period
 }
 
-// Display reconfiguration callback to handle display connect/disconnect events
-//
-// IMPORTANT: When errors occur in this callback, we use ScheduleAsyncPrivacyModeShutdown()
-// instead of calling TurnOffPrivacyModeInternal() directly. This is because:
-// 1. TurnOffPrivacyModeInternal() calls CGDisplayRemoveReconfigurationCallback to unregister
-//    this callback, and unregistering a callback from within itself is not explicitly
-//    guaranteed to be safe by Apple documentation.
-// 2. Using async dispatch ensures we're completely outside the callback context when
-//    performing the cleanup, avoiding any potential undefined behavior.
+// Coalesces rapid screen/display change notifications onto the main queue.
+// Safe to call from any thread without holding g_privacyModeMutex.
+static void ScheduleOverlayScreenRefresh() {
+    if (!g_privacyModeActiveAtomic.load(std::memory_order_acquire)) {
+        return;
+    }
+    if (g_screenRefreshScheduled.exchange(true, std::memory_order_acq_rel)) {
+        return;
+    }
+    uint64_t targetGen = g_privacySessionGen.load(std::memory_order_acquire);
+    dispatch_after(
+        dispatch_time(DISPATCH_TIME_NOW, (int64_t)(SCREEN_REFRESH_DEBOUNCE_MS * NSEC_PER_MSEC)),
+        dispatch_get_main_queue(),
+        ^{
+            std::lock_guard<std::mutex> lock(g_privacyModeMutex);
+            if (g_privacySessionGen.load(std::memory_order_acquire) == targetGen) {
+                g_screenRefreshScheduled.store(false, std::memory_order_release);
+            }
+            if (!g_privacyModeActive ||
+                g_privacySessionGen.load(std::memory_order_acquire) != targetGen) {
+                return;
+            }
+            OverlaySyncResult syncResult = SyncOverlayWindowsOnMainThread();
+            if (syncResult == OVERLAY_SYNC_CREATE_FAILED) {
+                RequestAsyncPrivacyModeExit(
+                    MAC_PRIVACY_EXIT_ERROR,
+                    "Failed to create overlay window after display change"
+                );
+                return;
+            }
+            if (syncResult == OVERLAY_SYNC_OK) {
+                ProtectOverlayWindowLevelOnMainThread();
+            }
+        }
+    );
+}
+
 static void DisplayReconfigurationCallback(CGDirectDisplayID display, CGDisplayChangeSummaryFlags flags, void *userInfo) {
+    (void)display;
     (void)userInfo;
-    
-    // Note: We need to handle the callback carefully because:
-    // 1. macOS may call this callback multiple times during display reconfiguration
-    // 2. The system may restore ColorSync settings after our gamma change
-    // 3. We should not hold the lock for too long in the callback
-    
-    // Skip begin configuration flag - wait for the actual change
+
     if (flags & kCGDisplayBeginConfigurationFlag) {
         return;
     }
-    
-    std::lock_guard<std::mutex> lock(g_privacyModeMutex);
-    
-    if (!g_privacyModeActive) {
+    const CGDisplayChangeSummaryFlags relevantFlags =
+        kCGDisplayAddFlag | kCGDisplayRemoveFlag | kCGDisplaySetModeFlag |
+        kCGDisplayMovedFlag | kCGDisplayEnabledFlag | kCGDisplayDisabledFlag |
+        kCGDisplayMirrorFlag | kCGDisplayUnMirrorFlag;
+    if (flags & relevantFlags) {
+        ScheduleOverlayScreenRefresh();
+    }
+}
+
+// Must be called on the main thread while holding g_privacyModeMutex.
+static void SetupDisplayWatchersOnMainThread() {
+    if (![NSThread isMainThread]) {
         return;
     }
-    
-    if (flags & kCGDisplayAddFlag) {
-        // A display was added - apply blackout to it
-        NSLog(@"Display %u added during privacy mode, applying blackout", (unsigned)display);
-        std::string uuid = GetDisplayUUID(display);
-        if (uuid.empty()) {
-            NSLog(@"Failed to get UUID for newly added display %u, exiting privacy mode", (unsigned)display);
-            ScheduleAsyncPrivacyModeShutdown("Failed to get UUID for newly added display");
-            return;
+    CGDisplayRegisterReconfigurationCallback(DisplayReconfigurationCallback, NULL);
+
+    if (g_screenParamsObserver == nil) {
+        @autoreleasepool {
+            id observer = [[NSNotificationCenter defaultCenter]
+                addObserverForName:NSApplicationDidChangeScreenParametersNotification
+                            object:nil
+                             queue:[NSOperationQueue mainQueue]
+                        usingBlock:^(NSNotification *note) {
+                            (void)note;
+                            ScheduleOverlayScreenRefresh();
+                        }];
+            g_screenParamsObserver = [observer retain];
         }
-        
-        // Save original gamma if not already saved for this UUID
-        if (g_originalGammas.find(uuid) == g_originalGammas.end()) {
-            uint32_t capacity = CGDisplayGammaTableCapacity(display);
-            if (capacity > 0) {
-                std::vector<CGGammaValue> red(capacity), green(capacity), blue(capacity);
-                uint32_t sampleCount = 0;
-                if (CGGetDisplayTransferByTable(display, capacity, red.data(), green.data(), blue.data(), &sampleCount) == kCGErrorSuccess) {
-                    std::vector<CGGammaValue> all;
-                    all.insert(all.end(), red.begin(), red.begin() + sampleCount);
-                    all.insert(all.end(), green.begin(), green.begin() + sampleCount);
-                    all.insert(all.end(), blue.begin(), blue.begin() + sampleCount);
-                    g_originalGammas[uuid] = all;
-                } else {
-                    NSLog(@"DisplayReconfigurationCallback: Failed to get gamma table for display %u (UUID: %s), exiting privacy mode", (unsigned)display, uuid.c_str());
-                    ScheduleAsyncPrivacyModeShutdown("Failed to get gamma table for newly added display");
+    }
+
+    if (g_levelWatchdogTimer == NULL) {
+        uint64_t targetGen = g_privacySessionGen.load(std::memory_order_acquire);
+        dispatch_source_t timer = dispatch_source_create(
+            DISPATCH_SOURCE_TYPE_TIMER,
+            0,
+            0,
+            dispatch_get_main_queue()
+        );
+        if (timer != NULL) {
+            dispatch_source_set_timer(
+                timer,
+                dispatch_time(DISPATCH_TIME_NOW, (int64_t)(LEVEL_WATCHDOG_INTERVAL_MS * NSEC_PER_MSEC)),
+                LEVEL_WATCHDOG_INTERVAL_MS * NSEC_PER_MSEC,
+                LEVEL_WATCHDOG_LEEWAY_MS * NSEC_PER_MSEC
+            );
+            dispatch_source_set_event_handler(timer, ^{
+                std::lock_guard<std::mutex> lock(g_privacyModeMutex);
+                if (!g_privacyModeActive ||
+                    g_privacySessionGen.load(std::memory_order_acquire) != targetGen) {
                     return;
                 }
-            } else {
-                NSLog(@"DisplayReconfigurationCallback: Display %u (UUID: %s) has zero gamma table capacity, exiting privacy mode", (unsigned)display, uuid.c_str());
-                ScheduleAsyncPrivacyModeShutdown("Newly added display has zero gamma table capacity");
-                return;
-            }
+                ProtectOverlayWindowLevelOnMainThread();
+            });
+            g_levelWatchdogTimer = timer;
+            dispatch_resume(g_levelWatchdogTimer);
         }
-        
-        // Apply blackout to the new display immediately
-        if (!ApplyBlackoutToDisplay(display)) {
-            NSLog(@"DisplayReconfigurationCallback: Failed to blackout display %u (UUID: %s), exiting privacy mode", (unsigned)display, uuid.c_str());
-            ScheduleAsyncPrivacyModeShutdown("Failed to blackout newly added display");
-            return;
+    }
+}
+
+// Must be called on the main thread while holding g_privacyModeMutex.
+static void TeardownDisplayWatchersOnMainThread() {
+    if (![NSThread isMainThread]) {
+        return;
+    }
+    if (g_levelWatchdogTimer != NULL) {
+        dispatch_source_cancel(g_levelWatchdogTimer);
+        dispatch_release(g_levelWatchdogTimer);
+        g_levelWatchdogTimer = NULL;
+    }
+    if (g_screenParamsObserver != nil) {
+        @autoreleasepool {
+            [[NSNotificationCenter defaultCenter] removeObserver:g_screenParamsObserver];
+            [g_screenParamsObserver release];
+            g_screenParamsObserver = nil;
         }
-        
-        // Schedule a delayed re-application to handle ColorSync restoration
-        // macOS may restore default gamma for ALL displays after a new display is added,
-        // so we need to reapply blackout to all online displays, not just the new one
-        ScheduleDelayedBlackoutReapplication("after new display added");
-    } else if (flags & kCGDisplayRemoveFlag) {
-        // A display was removed - update our mapping and reapply blackout to remaining displays
-        NSLog(@"Display %u removed during privacy mode", (unsigned)display);
-        std::string uuid = GetDisplayUUID(display);
-        (void)uuid; // UUID retrieved for potential future use or logging
-        
-        // When a display is removed, macOS may reconfigure other displays and restore their gamma.
-        // Schedule a delayed re-application of blackout to all remaining online displays.
-        ScheduleDelayedBlackoutReapplication("after display removal");
-    } else if (flags & kCGDisplaySetModeFlag) {
-        // Display mode changed (resolution change, ColorSync/Night Shift interference, etc.)
-        // macOS resets gamma to default when display mode changes, so we need to reapply blackout.
-        // Schedule a delayed re-application because ColorSync restoration happens asynchronously.
-        NSLog(@"Display %u mode changed during privacy mode, reapplying blackout", (unsigned)display);
-        ScheduleDelayedBlackoutReapplication("after display mode change");
+    }
+    CGDisplayRemoveReconfigurationCallback(DisplayReconfigurationCallback, NULL);
+    g_screenRefreshScheduled.store(false, std::memory_order_release);
+}
+
+static bool IsPrivacyEscapeHotkeyEvent(CGEventType type, CGEventRef event) {
+    if (type != kCGEventKeyDown) {
+        return false;
+    }
+    CGKeyCode keyCode = (CGKeyCode)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
+    if (keyCode != PRIVACY_ESCAPE_KEYCODE) {
+        return false;
+    }
+    CGEventFlags flags = CGEventGetFlags(event) & PRIVACY_ESCAPE_CHECKED_MODIFIERS;
+    return flags == PRIVACY_ESCAPE_REQUIRED_MODIFIERS;
+}
+
+static OSStatus EscapeHotKeyHandler(EventHandlerCallRef nextHandler, EventRef event, void *userData) {
+    (void)nextHandler;
+    (void)userData;
+    EventHotKeyID hotKeyID;
+    OSStatus status = GetEventParameter(
+        event,
+        kEventParamDirectObject,
+        typeEventHotKeyID,
+        NULL,
+        sizeof(hotKeyID),
+        NULL,
+        &hotKeyID
+    );
+    if (status == noErr &&
+        hotKeyID.signature == PRIVACY_ESCAPE_HOTKEY_SIGNATURE &&
+        hotKeyID.id == PRIVACY_ESCAPE_HOTKEY_ID) {
+        RequestAsyncPrivacyModeExit(MAC_PRIVACY_EXIT_LOCAL_ESCAPE, "Local escape hotkey (Carbon)");
+        return noErr;
+    }
+    return eventNotHandledErr;
+}
+
+// Best-effort Carbon hotkey backup in case the event tap is temporarily disabled.
+// Must be called on the main thread while holding g_privacyModeMutex.
+static void SetupEscapeHotKeyOnMainThread() {
+    if (![NSThread isMainThread] || g_escapeHotKeyRef != NULL) {
+        return;
+    }
+    EventTargetRef target = GetApplicationEventTarget();
+    if (target == NULL) {
+        NSLog(@"MacSetPrivacyMode: GetApplicationEventTarget returned NULL; Carbon escape hotkey disabled.");
+        return;
+    }
+    EventTypeSpec eventSpec;
+    eventSpec.eventClass = kEventClassKeyboard;
+    eventSpec.eventKind = kEventHotKeyPressed;
+
+    g_escapeHotKeyUPP = NewEventHandlerUPP(EscapeHotKeyHandler);
+    OSStatus status = InstallEventHandler(
+        target,
+        g_escapeHotKeyUPP,
+        1,
+        &eventSpec,
+        NULL,
+        &g_escapeHotKeyHandler
+    );
+    if (status != noErr) {
+        NSLog(@"MacSetPrivacyMode: Failed to install Carbon escape hotkey handler (status %d)", (int)status);
+        if (g_escapeHotKeyUPP != NULL) {
+            DisposeEventHandlerUPP(g_escapeHotKeyUPP);
+            g_escapeHotKeyUPP = NULL;
+        }
+        g_escapeHotKeyHandler = NULL;
+        return;
+    }
+
+    EventHotKeyID hotKeyID;
+    hotKeyID.signature = PRIVACY_ESCAPE_HOTKEY_SIGNATURE;
+    hotKeyID.id = PRIVACY_ESCAPE_HOTKEY_ID;
+    status = RegisterEventHotKey(
+        PRIVACY_ESCAPE_KEYCODE,
+        controlKey | optionKey | cmdKey,
+        hotKeyID,
+        target,
+        0,
+        &g_escapeHotKeyRef
+    );
+    if (status != noErr) {
+        NSLog(@"MacSetPrivacyMode: Failed to register Carbon escape hotkey (status %d)", (int)status);
+        RemoveEventHandler(g_escapeHotKeyHandler);
+        g_escapeHotKeyHandler = NULL;
+        if (g_escapeHotKeyUPP != NULL) {
+            DisposeEventHandlerUPP(g_escapeHotKeyUPP);
+            g_escapeHotKeyUPP = NULL;
+        }
+        g_escapeHotKeyRef = NULL;
+    }
+}
+
+// Must be called on the main thread while holding g_privacyModeMutex.
+static void TeardownEscapeHotKeyOnMainThread() {
+    if (![NSThread isMainThread]) {
+        return;
+    }
+    if (g_escapeHotKeyRef != NULL) {
+        UnregisterEventHotKey(g_escapeHotKeyRef);
+        g_escapeHotKeyRef = NULL;
+    }
+    if (g_escapeHotKeyHandler != NULL) {
+        RemoveEventHandler(g_escapeHotKeyHandler);
+        g_escapeHotKeyHandler = NULL;
+    }
+    if (g_escapeHotKeyUPP != NULL) {
+        DisposeEventHandlerUPP(g_escapeHotKeyUPP);
+        g_escapeHotKeyUPP = NULL;
     }
 }
 
@@ -673,254 +946,146 @@ CGEventRef MyEventTapCallback(CGEventTapProxy proxy, CGEventType type, CGEventRe
     if (userData == ENIGO_INPUT_EXTRA_VALUE) {
         return event;
     }
-    // Block local physical HID input.
+    // Block local physical HID input, while recognizing the local escape hotkey asynchronously.
     if (CGEventGetIntegerValueField(event, kCGEventSourceStateID) == kCGEventSourceStateHIDSystemState) {
+        if (IsPrivacyEscapeHotkeyEvent(type, event)) {
+            RequestAsyncPrivacyModeExit(MAC_PRIVACY_EXIT_LOCAL_ESCAPE, "Local escape hotkey (CGEventTap)");
+        }
         return NULL;
     }
     return event;
 }
 
-// Helper function to set up EventTap on the main thread
-// Returns true if EventTap was successfully created and enabled
+// Must be called on the main thread while holding g_privacyModeMutex.
+// Returns true if EventTap was successfully created and enabled.
 static bool SetupEventTapOnMainThread() {
-    __block bool success = false;
-    
-    void (^setupBlock)(void) = ^{
-        if (g_eventTap) {
-            // Already set up
-            success = true;
-            return;
-        }
-        
-        // Note: kCGEventTapDisabledByTimeout and kCGEventTapDisabledByUserInput are special
-        // notification types (0xFFFFFFFE and 0xFFFFFFFF) that are delivered via the callback's
-        // type parameter, not through the event mask. They should NOT be included in eventMask
-        // as bit-shifting by these values causes undefined behavior.
-        CGEventMask eventMask = (1 << kCGEventKeyDown) | (1 << kCGEventKeyUp) |
-                                (1 << kCGEventLeftMouseDown) | (1 << kCGEventLeftMouseUp) |
-                                (1 << kCGEventRightMouseDown) | (1 << kCGEventRightMouseUp) |
-                                (1 << kCGEventOtherMouseDown) | (1 << kCGEventOtherMouseUp) |
-                                (1 << kCGEventLeftMouseDragged) | (1 << kCGEventRightMouseDragged) |
-                                (1 << kCGEventOtherMouseDragged) |
-                                (1 << kCGEventMouseMoved) | (1 << kCGEventScrollWheel);
-        
-        g_eventTap = CGEventTapCreate(kCGHIDEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault,
-                                      eventMask, MyEventTapCallback, NULL);
-        if (g_eventTap) {
-            g_runLoopSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, g_eventTap, 0);
-            CFRunLoopAddSource(CFRunLoopGetMain(), g_runLoopSource, kCFRunLoopCommonModes);
-            CGEventTapEnable(g_eventTap, true);
-            success = true;
-        } else {
-            NSLog(@"MacSetPrivacyMode: Failed to create CGEventTap; input blocking not enabled.");
-            success = false;
-        }
-    };
-    
-    // Execute on main thread to ensure CFRunLoop operations are safe.
-    // Use dispatch_sync if not on main thread, otherwise execute directly to avoid deadlock.
-    //
-    // IMPORTANT: Potential deadlock consideration:
-    // Using dispatch_sync while holding g_privacyModeMutex could deadlock if the main thread
-    // tries to acquire g_privacyModeMutex. Currently this is safe because:
-    // 1. MacSetPrivacyMode (which holds the mutex) is only called from background threads
-    // 2. The main thread never directly calls MacSetPrivacyMode
-    // If this assumption changes in the future, consider releasing the mutex before dispatch_sync
-    // or restructuring the locking strategy.
-    if ([NSThread isMainThread]) {
-        setupBlock();
-    } else {
-        dispatch_sync(dispatch_get_main_queue(), setupBlock);
+    if (![NSThread isMainThread]) {
+        NSLog(@"SetupEventTapOnMainThread must be called on the main thread");
+        return false;
+    }
+    if (g_eventTap) {
+        return true;
     }
     
-    return success;
+    // Note: kCGEventTapDisabledByTimeout and kCGEventTapDisabledByUserInput are special
+    // notification types (0xFFFFFFFE and 0xFFFFFFFF) that are delivered via the callback's
+    // type parameter, not through the event mask. They should NOT be included in eventMask
+    // as bit-shifting by these values causes undefined behavior.
+    CGEventMask eventMask = (1 << kCGEventKeyDown) | (1 << kCGEventKeyUp) |
+                            (1 << kCGEventLeftMouseDown) | (1 << kCGEventLeftMouseUp) |
+                            (1 << kCGEventRightMouseDown) | (1 << kCGEventRightMouseUp) |
+                            (1 << kCGEventOtherMouseDown) | (1 << kCGEventOtherMouseUp) |
+                            (1 << kCGEventLeftMouseDragged) | (1 << kCGEventRightMouseDragged) |
+                            (1 << kCGEventOtherMouseDragged) |
+                            (1 << kCGEventMouseMoved) | (1 << kCGEventScrollWheel);
+    
+    g_eventTap = CGEventTapCreate(kCGHIDEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault,
+                                  eventMask, MyEventTapCallback, NULL);
+    if (g_eventTap) {
+        g_runLoopSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, g_eventTap, 0);
+        CFRunLoopAddSource(CFRunLoopGetMain(), g_runLoopSource, kCFRunLoopCommonModes);
+        CGEventTapEnable(g_eventTap, true);
+        return true;
+    }
+    NSLog(@"MacSetPrivacyMode: Failed to create CGEventTap; input blocking not enabled.");
+    return false;
 }
 
-// Helper function to tear down EventTap on the main thread
+// Must be called on the main thread while holding g_privacyModeMutex.
 static void TeardownEventTapOnMainThread() {
-    void (^teardownBlock)(void) = ^{
-        if (g_eventTap) {
-            CGEventTapEnable(g_eventTap, false);
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), g_runLoopSource, kCFRunLoopCommonModes);
-            CFRelease(g_runLoopSource);
-            CFRelease(g_eventTap);
-            g_eventTap = NULL;
-            g_runLoopSource = NULL;
-        }
-    };
-    
-    // Execute on main thread to ensure CFRunLoop operations are safe.
-    //
-    // NOTE: We use dispatch_sync here instead of dispatch_async because:
-    // 1. TurnOffPrivacyModeInternal() expects EventTap to be fully torn down before
-    //    proceeding with gamma restoration - using async would cause race conditions.
-    // 2. The caller (MacSetPrivacyMode) needs deterministic cleanup order.
-    //
-    // IMPORTANT: Potential deadlock consideration (same as SetupEventTapOnMainThread):
-    // Using dispatch_sync while holding g_privacyModeMutex could deadlock if the main thread
-    // tries to acquire g_privacyModeMutex. Currently this is safe because:
-    // 1. MacSetPrivacyMode (which holds the mutex) is only called from background threads
-    // 2. The main thread never directly calls MacSetPrivacyMode
-    // If this assumption changes in the future, consider releasing the mutex before dispatch_sync
-    // or restructuring the locking strategy.
-    if ([NSThread isMainThread]) {
-        teardownBlock();
-    } else {
-        dispatch_sync(dispatch_get_main_queue(), teardownBlock);
+    if (![NSThread isMainThread]) {
+        NSLog(@"TeardownEventTapOnMainThread must be called on the main thread");
+        return;
+    }
+    if (g_eventTap) {
+        CGEventTapEnable(g_eventTap, false);
+        CFRunLoopRemoveSource(CFRunLoopGetMain(), g_runLoopSource, kCFRunLoopCommonModes);
+        CFRelease(g_runLoopSource);
+        CFRelease(g_eventTap);
+        g_eventTap = NULL;
+        g_runLoopSource = NULL;
     }
 }
 
-// Internal function to turn off privacy mode without acquiring the mutex
-// Must be called while holding g_privacyModeMutex
+// Internal function to turn off privacy mode without acquiring the mutex.
+// Must be called on the main thread while holding g_privacyModeMutex.
 static bool TurnOffPrivacyModeInternal() {
     if (!g_privacyModeActive) {
         return true;
     }
-    
-    // 1. Unregister display reconfiguration callback
-    CGDisplayRemoveReconfigurationCallback(DisplayReconfigurationCallback, NULL);
-    
-    // 2. Input - restore (tear down EventTap on main thread)
+
+    // 1. Stop display/screen observers and level watchdog timer
+    TeardownDisplayWatchersOnMainThread();
+
+    // 2. Tear down local escape hotkey backup and input EventTap
+    TeardownEscapeHotKeyOnMainThread();
     TeardownEventTapOnMainThread();
 
-    // 3. Gamma - restore using UUID to find current DisplayID
-    bool restoreSuccess = RestoreAllGammas();
-    
-    // 4. Fallback: Always call CGDisplayRestoreColorSyncSettings as a safety net
-    // This ensures displays return to normal even if our restoration failed or
-    // if the system (ColorSync/Night Shift) modified gamma during privacy mode
-    CGDisplayRestoreColorSyncSettings();
-    
-    // Clean up
-    g_originalGammas.clear();
+    // 3. Close and release all fullscreen overlay windows
+    TeardownOverlayWindowsOnMainThread();
+
+    g_overlayBaseLevel = 0;
+    g_overlayWindowLevel = 0;
     g_privacyModeActive = false;
-    g_privacyModeShutdownRequested = false;
-    g_lastReconfigTimestamp = 0;
-    g_blackoutReapplicationScheduled = false;
-    
-    return restoreSuccess;
+    g_privacyModeActiveAtomic.store(false, std::memory_order_release);
+    g_privacyModeShutdownRequested.store(false, std::memory_order_release);
+
+    return true;
 }
 
 extern "C" bool MacSetPrivacyMode(bool on) {
-    if (!on && ![NSThread isMainThread]) {
+    if (![NSThread isMainThread]) {
         {
             std::lock_guard<std::mutex> lock(g_privacyModeMutex);
-            if (!g_privacyModeActive) {
+            if (g_privacyModeActive == on) {
                 return true;
             }
         }
-        // The blackout monitor, the reconfiguration callback and the deferred shutdown lock
-        // g_privacyModeMutex on the main thread, so the teardown must not wait for the main
-        // queue while holding the mutex. Turn privacy mode off on the main queue instead.
-        __block bool result = true;
+        // Main-thread callbacks (display watchers, level watchdog, deferred shutdown)
+        // acquire g_privacyModeMutex, so never wait on the main queue while holding the mutex.
+        __block bool result = false;
         dispatch_sync(dispatch_get_main_queue(), ^{
-            result = MacSetPrivacyMode(false);
+            result = MacSetPrivacyMode(on);
         });
         return result;
     }
     std::lock_guard<std::mutex> lock(g_privacyModeMutex);
     if (on) {
-        // Already in privacy mode
         if (g_privacyModeActive) {
             return true;
         }
-        
-        // 1. Input Blocking - set up EventTap on main thread
+
+        // 1. Input blocking is mandatory: never display ignoresMouseEvents overlays without
+        // blocking ordinary local physical keyboard and mouse input via CGEventTap.
         if (!SetupEventTapOnMainThread()) {
             return false;
         }
 
-        // 2. Register display reconfiguration callback to handle hot-plug events
-        CGDisplayRegisterReconfigurationCallback(DisplayReconfigurationCallback, NULL);
-
-        // 3. Gamma Blackout
-        uint32_t count = 0;
-        CGGetOnlineDisplayList(0, NULL, &count);
-        std::vector<CGDirectDisplayID> displays(count);
-        CGGetOnlineDisplayList(count, displays.data(), &count);
-
-        uint32_t blackoutSuccessCount = 0;
-        uint32_t blackoutAttemptCount = 0;
-
-        for (uint32_t i = 0; i < count; i++) {
-            CGDirectDisplayID d = displays[i];
-            std::string uuid = GetDisplayUUID(d);
-            
-            if (uuid.empty()) {
-                NSLog(@"MacSetPrivacyMode: Failed to get UUID for display %u, privacy mode requires all displays", (unsigned)d);
-                // Privacy mode requires ALL connected displays to be successfully blacked out 
-                // to ensure user privacy. If we can't identify a display (no UUID), 
-                // we can't safely manage its state or restore it later.
-                // Therefore, we must abort the entire operation and clean up any resources
-                // already allocated (like event taps and reconfiguration callbacks).
-                CGDisplayRemoveReconfigurationCallback(DisplayReconfigurationCallback, NULL);
-                TeardownEventTapOnMainThread();
-                // Restore gamma for displays that were already blacked out before this failure
-                if (!RestoreAllGammas()) {
-                    // If any display failed to restore, use system reset as fallback
-                    CGDisplayRestoreColorSyncSettings();
-                }
-                g_originalGammas.clear();
-                return false;
-            }
-            
-            // Save original gamma using UUID as key (stable across reconnections)
-            if (g_originalGammas.find(uuid) == g_originalGammas.end()) {
-                uint32_t capacity = CGDisplayGammaTableCapacity(d);
-                if (capacity > 0) {
-                    std::vector<CGGammaValue> red(capacity), green(capacity), blue(capacity);
-                    uint32_t sampleCount = 0;
-                    if (CGGetDisplayTransferByTable(d, capacity, red.data(), green.data(), blue.data(), &sampleCount) == kCGErrorSuccess) {
-                        std::vector<CGGammaValue> all;
-                        all.insert(all.end(), red.begin(), red.begin() + sampleCount);
-                        all.insert(all.end(), green.begin(), green.begin() + sampleCount);
-                        all.insert(all.end(), blue.begin(), blue.begin() + sampleCount);
-                        g_originalGammas[uuid] = all;
-                    } else {
-                        NSLog(@"MacSetPrivacyMode: Failed to get gamma table for display %u (UUID: %s)", (unsigned)d, uuid.c_str());
-                    }
-                } else {
-                    NSLog(@"MacSetPrivacyMode: Display %u (UUID: %s) has zero gamma table capacity, not supported", (unsigned)d, uuid.c_str());
-                }
-            }
-
-            // Set to black only if we have saved original gamma for this display
-            if (g_originalGammas.find(uuid) != g_originalGammas.end()) {
-                uint32_t capacity = CGDisplayGammaTableCapacity(d);
-                if (capacity > 0) {
-                    std::vector<CGGammaValue> zeros(capacity, 0.0f);
-                    blackoutAttemptCount++;
-                    CGError error = CGSetDisplayTransferByTable(d, capacity, zeros.data(), zeros.data(), zeros.data());
-                    if (error != kCGErrorSuccess) {
-                        NSLog(@"MacSetPrivacyMode: Failed to blackout display (ID: %u, UUID: %s, error: %d)", (unsigned)d, uuid.c_str(), error);
-                    } else {
-                        blackoutSuccessCount++;
-                    }
-                } else {
-                    NSLog(@"MacSetPrivacyMode: Display %u (UUID: %s) has zero gamma table capacity for blackout", (unsigned)d, uuid.c_str());
-                }
-            }
-        }
-        
-        // Return false if any display failed to blackout - privacy mode requires ALL displays to be blacked out
-        if (blackoutAttemptCount > 0 && blackoutSuccessCount < blackoutAttemptCount) {
-            NSLog(@"MacSetPrivacyMode: Failed to blackout all displays (%u/%u succeeded)", blackoutSuccessCount, blackoutAttemptCount);
-            // Clean up: unregister callback and disable event tap since we're failing
-            CGDisplayRemoveReconfigurationCallback(DisplayReconfigurationCallback, NULL);
+        // 2. Create per-screen NSWindowSharingNone fullscreen overlay windows
+        g_overlayBaseLevel = CGWindowLevelForKey(kCGMaximumWindowLevelKey);
+        g_overlayWindowLevel = g_overlayBaseLevel;
+        if (SyncOverlayWindowsOnMainThread() != OVERLAY_SYNC_OK) {
+            NSLog(@"MacSetPrivacyMode: Failed to create privacy overlay windows for connected displays");
+            TeardownOverlayWindowsOnMainThread();
             TeardownEventTapOnMainThread();
-            // Restore gamma for displays that were successfully blacked out
-            if (!RestoreAllGammas()) {
-                // If any display failed to restore, use system reset as fallback
-                NSLog(@"Some displays failed to restore gamma during cleanup, using CGDisplayRestoreColorSyncSettings as fallback");
-                CGDisplayRestoreColorSyncSettings();
-            }
-            g_originalGammas.clear();
+            g_overlayBaseLevel = 0;
+            g_overlayWindowLevel = 0;
             return false;
         }
-        
-        g_privacyModeActive = true;
-        return true;
 
+        // 3. Bump session generation before starting observers/timers so they capture it
+        g_privacySessionGen.fetch_add(1, std::memory_order_acq_rel);
+        g_privacyModeShutdownRequested.store(false, std::memory_order_release);
+        g_screenRefreshScheduled.store(false, std::memory_order_release);
+        g_privacyModeActive = true;
+        g_privacyModeActiveAtomic.store(true, std::memory_order_release);
+
+        // 4. Register backup Carbon escape hotkey, screen/display observers, and level watchdog
+        SetupEscapeHotKeyOnMainThread();
+        SetupDisplayWatchersOnMainThread();
+        ProtectOverlayWindowLevelOnMainThread();
+
+        return true;
     } else {
         return TurnOffPrivacyModeInternal();
     }
