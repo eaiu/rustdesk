@@ -1,4 +1,3 @@
-import 'package:flutter/gestures.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_hbb/common/widgets/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -16,13 +15,17 @@ void main() {
             GestureRecognizerFactoryWithHandlers<CustomTouchGestureRecognizer>(
           CustomTouchGestureRecognizer.new,
           (recognizer) => recognizer
-            ..onOneFingerPanStart = (_) => oneFingerStarts++
+            ..onOneFingerPanStart = (_) {
+              oneFingerStarts++;
+            }
             ..onTwoFingerScaleUpdate = (_) {
               if (twoFingerEnds > 0) {
                 scaleUpdatesAfterEnd++;
               }
             }
-            ..onTwoFingerScaleEnd = (_) => twoFingerEnds++,
+            ..onTwoFingerScaleEnd = (_) {
+              twoFingerEnds++;
+            },
         ),
       },
       child: const SizedBox.expand(),
@@ -57,8 +60,12 @@ void main() {
             GestureRecognizerFactoryWithHandlers<CustomTouchGestureRecognizer>(
           CustomTouchGestureRecognizer.new,
           (recognizer) => recognizer
-            ..onOneFingerPanStart = (_) => oneFingerStarts++
-            ..onOneFingerPanEnd = (_) => oneFingerEnds++,
+            ..onOneFingerPanStart = (_) {
+              oneFingerStarts++;
+            }
+            ..onOneFingerPanEnd = (_) {
+              oneFingerEnds++;
+            },
         ),
       },
       child: const SizedBox.expand(),
