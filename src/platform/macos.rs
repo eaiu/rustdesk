@@ -134,6 +134,8 @@ extern "C" {
     fn MacSetMode(display: u32, width: u32, height: u32, tryHiDPI: bool) -> BOOL;
     fn CGWarpMouseCursorPosition(newCursorPosition: CGPoint) -> CGError;
     fn CGAssociateMouseAndMouseCursorPosition(connected: BooleanT) -> CGError;
+    fn MacLockScreenImmediate() -> bool;
+    fn MacGetSessionLockState() -> i32;
 }
 
 pub fn major_version() -> u32 {
@@ -832,7 +834,40 @@ pub fn is_prelogin() -> bool {
 //    <true/>
 // ...
 // ```
-pub fn is_locked() -> bool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SessionLockQuery {
+    Locked,
+    Unlocked,
+    Unavailable,
+}
+
+fn decode_session_lock_state(code: i32) -> SessionLockQuery {
+    match code {
+        1 => SessionLockQuery::Locked,
+        0 => SessionLockQuery::Unlocked,
+        _ => SessionLockQuery::Unavailable,
+    }
+}
+
+fn resolve_is_locked<F>(query: SessionLockQuery, fallback: F) -> bool
+where
+    F: FnOnce() -> bool,
+{
+    match query {
+        SessionLockQuery::Locked => true,
+        SessionLockQuery::Unlocked => false,
+        SessionLockQuery::Unavailable => fallback(),
+    }
+}
+
+fn parse_ioreg_is_locked(output: &str) -> bool {
+    // Although `"CGSSessionScreenIsLocked"=Yes` was printed on my macOS,
+    // I also check `"CGSSessionScreenIsLocked"=true` for better compability.
+    output.contains("\"CGSSessionScreenIsLocked\"=Yes")
+        || output.contains("\"CGSSessionScreenIsLocked\"=true")
+}
+
+fn is_locked_ioreg() -> bool {
     match std::process::Command::new("ioreg")
         .arg("-n")
         .arg("Root")
@@ -841,16 +876,18 @@ pub fn is_locked() -> bool {
     {
         Ok(output) => {
             let output_str = String::from_utf8_lossy(&output.stdout);
-            // Although `"CGSSessionScreenIsLocked"=Yes` was printed on my macOS,
-            // I also check `"CGSSessionScreenIsLocked"=true` for better compability.
-            output_str.contains("\"CGSSessionScreenIsLocked\"=Yes")
-                || output_str.contains("\"CGSSessionScreenIsLocked\"=true")
+            parse_ioreg_is_locked(&output_str)
         }
         Err(e) => {
             log::error!("Failed to query ioreg for the lock state: {}", e);
             false
         }
     }
+}
+
+pub fn is_locked() -> bool {
+    let query = decode_session_lock_state(unsafe { MacGetSessionLockState() });
+    resolve_is_locked(query, is_locked_ioreg)
 }
 
 pub fn is_logon_screen() -> bool {
@@ -870,13 +907,30 @@ pub fn run_as_user(arg: Vec<&str>) -> ResultType<Option<std::process::Child>> {
     Ok(Some(task))
 }
 
-pub fn lock_screen() {
+fn lock_screen_with<FPrimary, FFallback>(primary: FPrimary, fallback: FFallback)
+where
+    FPrimary: FnOnce() -> bool,
+    FFallback: FnOnce(),
+{
+    if !primary() {
+        fallback();
+    }
+}
+
+fn lock_screen_cgsession_fallback() {
     std::process::Command::new(
         "/System/Library/CoreServices/Menu Extras/User.menu/Contents/Resources/CGSession",
     )
     .arg("-suspend")
     .output()
     .ok();
+}
+
+pub fn lock_screen() {
+    lock_screen_with(
+        || unsafe { MacLockScreenImmediate() },
+        lock_screen_cgsession_fallback,
+    );
 }
 
 /// Starts the macOS system service IPC listener and the background
@@ -2139,6 +2193,82 @@ impl WakeLock {
     }
 }
 
+struct IdleSystemSleepWakeLock<T> {
+    lock: Option<T>,
+}
+
+impl<T> IdleSystemSleepWakeLock<T> {
+    const fn new() -> Self {
+        Self { lock: None }
+    }
+
+    fn sync<F>(&mut self, should_hold: bool, acquire: F) -> bool
+    where
+        F: FnOnce() -> Option<T>,
+    {
+        if should_hold {
+            if self.lock.is_none() {
+                self.lock = acquire();
+            }
+        } else if self.lock.is_some() {
+            self.lock = None;
+        }
+        self.lock.is_some()
+    }
+
+    fn release(&mut self) -> bool {
+        self.lock.take().is_some()
+    }
+}
+
+fn should_hold_idle_system_sleep_wakelock(
+    server_running: bool,
+    outgoing_only: bool,
+    stop_service: bool,
+    option_enabled: bool,
+) -> bool {
+    server_running && !outgoing_only && !stop_service && option_enabled
+}
+
+static IDLE_SYSTEM_SLEEP_WAKELOCK: Mutex<IdleSystemSleepWakeLock<WakeLock>> =
+    Mutex::new(IdleSystemSleepWakeLock::new());
+
+pub fn sync_idle_system_sleep_wakelock() {
+    use base::config::keys;
+    use hbb_common::config::{self, Config};
+
+    let should_hold = should_hold_idle_system_sleep_wakelock(
+        crate::common::is_server_running(),
+        config::is_outgoing_only(),
+        config::option2bool("stop-service", &Config::get_option("stop-service")),
+        Config::get_bool_option(keys::OPTION_ALLOW_PREVENT_IDLE_SYSTEM_SLEEP),
+    );
+    let mut state = IDLE_SYSTEM_SLEEP_WAKELOCK.lock().unwrap();
+    let was_held = state.lock.is_some();
+    let is_held = state.sync(should_hold, || {
+        // Strictly display = false so the screen still sleeps normally.
+        let lock = WakeLock::new(false, true, false);
+        if lock.0.is_none() {
+            log::warn!("failed to acquire macOS idle system-sleep wakelock");
+            None
+        } else {
+            Some(lock)
+        }
+    });
+    if !was_held && is_held {
+        log::info!("acquired macOS idle system-sleep wakelock");
+    } else if was_held && !is_held {
+        log::info!("released macOS idle system-sleep wakelock");
+    }
+}
+
+pub fn release_idle_system_sleep_wakelock() {
+    let mut state = IDLE_SYSTEM_SLEEP_WAKELOCK.lock().unwrap();
+    if state.release() {
+        log::info!("released macOS idle system-sleep wakelock");
+    }
+}
+
 pub(crate) fn get_bundle_id() -> Option<String> {
     unsafe {
         let bundle: id = msg_send![class!(NSBundle), mainBundle];
@@ -2268,5 +2398,148 @@ mod update_tests {
         }
 
         std::fs::remove_dir_all(test_dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod lock_screen_tests {
+    use super::{
+        decode_session_lock_state, lock_screen_with, parse_ioreg_is_locked, resolve_is_locked,
+        MacGetSessionLockState, SessionLockQuery,
+    };
+
+    #[test]
+    fn lock_screen_prefers_native_and_falls_back_on_failure() {
+        let mut fallback_called = false;
+        lock_screen_with(|| true, || fallback_called = true);
+        assert!(!fallback_called);
+
+        lock_screen_with(|| false, || fallback_called = true);
+        assert!(fallback_called);
+    }
+
+    #[test]
+    fn is_locked_prefers_cgsession_and_falls_back_when_unavailable() {
+        assert_eq!(decode_session_lock_state(1), SessionLockQuery::Locked);
+        assert_eq!(decode_session_lock_state(0), SessionLockQuery::Unlocked);
+        assert_eq!(decode_session_lock_state(-1), SessionLockQuery::Unavailable);
+
+        let mut fallback_called = false;
+        assert!(resolve_is_locked(SessionLockQuery::Locked, || {
+            fallback_called = true;
+            false
+        }));
+        assert!(!fallback_called);
+
+        assert!(!resolve_is_locked(SessionLockQuery::Unlocked, || {
+            fallback_called = true;
+            true
+        }));
+        assert!(!fallback_called);
+
+        assert!(resolve_is_locked(SessionLockQuery::Unavailable, || {
+            fallback_called = true;
+            true
+        }));
+        assert!(fallback_called);
+
+        assert!(parse_ioreg_is_locked(
+            r#""IOConsoleUsers" = ({"CGSSessionScreenIsLocked"=Yes})"#
+        ));
+        assert!(parse_ioreg_is_locked(
+            r#""IOConsoleUsers" = ({"CGSSessionScreenIsLocked"=true})"#
+        ));
+        assert!(!parse_ioreg_is_locked(
+            r#""IOConsoleUsers" = ({"kCGSSessionOnConsoleKey"=Yes})"#
+        ));
+
+        let code = unsafe { MacGetSessionLockState() };
+        assert!(matches!(code, -1 | 0 | 1));
+    }
+}
+
+#[cfg(test)]
+mod idle_wakelock_tests {
+    use super::{should_hold_idle_system_sleep_wakelock, IdleSystemSleepWakeLock};
+    use base::config::keys::OPTION_ALLOW_PREVENT_IDLE_SYSTEM_SLEEP;
+    use hbb_common::config::option2bool;
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+
+    struct CountingLock(Arc<AtomicUsize>);
+
+    impl Drop for CountingLock {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn option_defaults_off_and_decouples_from_session_wakelock() {
+        assert!(!option2bool(OPTION_ALLOW_PREVENT_IDLE_SYSTEM_SLEEP, ""));
+        assert!(!option2bool(OPTION_ALLOW_PREVENT_IDLE_SYSTEM_SLEEP, "N"));
+        assert!(option2bool(OPTION_ALLOW_PREVENT_IDLE_SYSTEM_SLEEP, "Y"));
+
+        assert!(should_hold_idle_system_sleep_wakelock(
+            true, false, false, true
+        ));
+        assert!(!should_hold_idle_system_sleep_wakelock(
+            true, false, false, false
+        ));
+        assert!(!should_hold_idle_system_sleep_wakelock(
+            true, false, true, true
+        ));
+        assert!(!should_hold_idle_system_sleep_wakelock(
+            true, true, false, true
+        ));
+        assert!(!should_hold_idle_system_sleep_wakelock(
+            false, false, false, true
+        ));
+    }
+
+    #[test]
+    fn idle_wakelock_acquires_once_and_releases_immediately() {
+        let mut holder = IdleSystemSleepWakeLock::new();
+        let acquired = AtomicUsize::new(0);
+        let dropped = Arc::new(AtomicUsize::new(0));
+
+        assert!(!holder.sync(false, || {
+            acquired.fetch_add(1, Ordering::SeqCst);
+            Some(CountingLock(dropped.clone()))
+        }));
+        assert_eq!(acquired.load(Ordering::SeqCst), 0);
+
+        assert!(holder.sync(true, || {
+            acquired.fetch_add(1, Ordering::SeqCst);
+            Some(CountingLock(dropped.clone()))
+        }));
+        assert_eq!(acquired.load(Ordering::SeqCst), 1);
+
+        // Idempotent while already held
+        assert!(holder.sync(true, || {
+            acquired.fetch_add(1, Ordering::SeqCst);
+            Some(CountingLock(dropped.clone()))
+        }));
+        assert_eq!(acquired.load(Ordering::SeqCst), 1);
+        assert_eq!(dropped.load(Ordering::SeqCst), 0);
+
+        // Disabling releases immediately
+        assert!(!holder.sync(false, || {
+            acquired.fetch_add(1, Ordering::SeqCst);
+            Some(CountingLock(dropped.clone()))
+        }));
+        assert_eq!(dropped.load(Ordering::SeqCst), 1);
+
+        // Re-acquiring and explicit release on shutdown
+        assert!(holder.sync(true, || {
+            acquired.fetch_add(1, Ordering::SeqCst);
+            Some(CountingLock(dropped.clone()))
+        }));
+        assert_eq!(acquired.load(Ordering::SeqCst), 2);
+        assert!(holder.release());
+        assert_eq!(dropped.load(Ordering::SeqCst), 2);
+        assert!(!holder.release());
     }
 }

@@ -232,6 +232,7 @@ const String kOptionDisableFloatingWindow = "disable-floating-window";
 const String kOptionKeepScreenOn = "keep-screen-on";
 
 const String kOptionKeepAwakeDuringIncomingSessions = "keep-awake-during-incoming-sessions";
+const String kOptionAllowPreventIdleSystemSleep = "allow-prevent-idle-system-sleep";
 const String kOptionKeepAwakeDuringOutgoingSessions = "keep-awake-during-outgoing-sessions";
 
 const String kOptionShowMobileAction = "showMobileActions";
