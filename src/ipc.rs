@@ -801,6 +801,8 @@ pub struct CheckIfRestart {
     disable_udp: String,
     allow_insecure_tls_fallback: String,
     api_server: String,
+    #[cfg(target_os = "macos")]
+    prevent_idle_system_sleep: String,
 }
 
 impl CheckIfRestart {
@@ -816,6 +818,10 @@ impl CheckIfRestart {
                 keys::OPTION_ALLOW_INSECURE_TLS_FALLBACK,
             ),
             api_server: Config::get_option("api-server"),
+            #[cfg(target_os = "macos")]
+            prevent_idle_system_sleep: Config::get_option(
+                keys::OPTION_ALLOW_PREVENT_IDLE_SYSTEM_SLEEP,
+            ),
         }
     }
 }
@@ -846,6 +852,13 @@ impl Drop for CheckIfRestart {
                 Some(Config::get_option("voice-call-input")),
                 true,
             )
+        }
+        #[cfg(target_os = "macos")]
+        if self.stop_service != Config::get_option("stop-service")
+            || self.prevent_idle_system_sleep
+                != Config::get_option(keys::OPTION_ALLOW_PREVENT_IDLE_SYSTEM_SLEEP)
+        {
+            crate::platform::sync_idle_system_sleep_wakelock();
         }
     }
 }
@@ -878,6 +891,8 @@ async fn handle(data: Data, stream: &mut Connection) {
                 if is_server() {
                     let _ = privacy_mode::turn_off_privacy(0, Some(PrivacyModeState::OffByPeer));
                 }
+                #[cfg(target_os = "macos")]
+                crate::platform::release_idle_system_sleep_wakelock();
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 if crate::is_main() {
                     // below part is for main windows can be reopen during rustdesk installation and installing service from UI
@@ -2082,6 +2097,10 @@ pub async fn set_options(value: HashMap<String, String>) -> ResultType<()> {
         }
     }
     Config::set_options(value);
+    #[cfg(target_os = "macos")]
+    if crate::common::is_server_running() {
+        crate::platform::sync_idle_system_sleep_wakelock();
+    }
     Ok(())
 }
 

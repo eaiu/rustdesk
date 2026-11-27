@@ -2193,6 +2193,82 @@ impl WakeLock {
     }
 }
 
+struct IdleSystemSleepWakeLock<T> {
+    lock: Option<T>,
+}
+
+impl<T> IdleSystemSleepWakeLock<T> {
+    const fn new() -> Self {
+        Self { lock: None }
+    }
+
+    fn sync<F>(&mut self, should_hold: bool, acquire: F) -> bool
+    where
+        F: FnOnce() -> Option<T>,
+    {
+        if should_hold {
+            if self.lock.is_none() {
+                self.lock = acquire();
+            }
+        } else if self.lock.is_some() {
+            self.lock = None;
+        }
+        self.lock.is_some()
+    }
+
+    fn release(&mut self) -> bool {
+        self.lock.take().is_some()
+    }
+}
+
+fn should_hold_idle_system_sleep_wakelock(
+    server_running: bool,
+    outgoing_only: bool,
+    stop_service: bool,
+    option_enabled: bool,
+) -> bool {
+    server_running && !outgoing_only && !stop_service && option_enabled
+}
+
+static IDLE_SYSTEM_SLEEP_WAKELOCK: Mutex<IdleSystemSleepWakeLock<WakeLock>> =
+    Mutex::new(IdleSystemSleepWakeLock::new());
+
+pub fn sync_idle_system_sleep_wakelock() {
+    use base::config::keys;
+    use hbb_common::config::{self, Config};
+
+    let should_hold = should_hold_idle_system_sleep_wakelock(
+        crate::common::is_server_running(),
+        config::is_outgoing_only(),
+        config::option2bool("stop-service", &Config::get_option("stop-service")),
+        Config::get_bool_option(keys::OPTION_ALLOW_PREVENT_IDLE_SYSTEM_SLEEP),
+    );
+    let mut state = IDLE_SYSTEM_SLEEP_WAKELOCK.lock().unwrap();
+    let was_held = state.lock.is_some();
+    let is_held = state.sync(should_hold, || {
+        // Strictly display = false so the screen still sleeps normally.
+        let lock = WakeLock::new(false, true, false);
+        if lock.0.is_none() {
+            log::warn!("failed to acquire macOS idle system-sleep wakelock");
+            None
+        } else {
+            Some(lock)
+        }
+    });
+    if !was_held && is_held {
+        log::info!("acquired macOS idle system-sleep wakelock");
+    } else if was_held && !is_held {
+        log::info!("released macOS idle system-sleep wakelock");
+    }
+}
+
+pub fn release_idle_system_sleep_wakelock() {
+    let mut state = IDLE_SYSTEM_SLEEP_WAKELOCK.lock().unwrap();
+    if state.release() {
+        log::info!("released macOS idle system-sleep wakelock");
+    }
+}
+
 pub(crate) fn get_bundle_id() -> Option<String> {
     unsafe {
         let bundle: id = msg_send![class!(NSBundle), mainBundle];
@@ -2379,5 +2455,91 @@ mod lock_screen_tests {
 
         let code = unsafe { MacGetSessionLockState() };
         assert!(matches!(code, -1 | 0 | 1));
+    }
+}
+
+#[cfg(test)]
+mod idle_wakelock_tests {
+    use super::{should_hold_idle_system_sleep_wakelock, IdleSystemSleepWakeLock};
+    use base::config::keys::OPTION_ALLOW_PREVENT_IDLE_SYSTEM_SLEEP;
+    use hbb_common::config::option2bool;
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+
+    struct CountingLock(Arc<AtomicUsize>);
+
+    impl Drop for CountingLock {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn option_defaults_off_and_decouples_from_session_wakelock() {
+        assert!(!option2bool(OPTION_ALLOW_PREVENT_IDLE_SYSTEM_SLEEP, ""));
+        assert!(!option2bool(OPTION_ALLOW_PREVENT_IDLE_SYSTEM_SLEEP, "N"));
+        assert!(option2bool(OPTION_ALLOW_PREVENT_IDLE_SYSTEM_SLEEP, "Y"));
+
+        assert!(should_hold_idle_system_sleep_wakelock(
+            true, false, false, true
+        ));
+        assert!(!should_hold_idle_system_sleep_wakelock(
+            true, false, false, false
+        ));
+        assert!(!should_hold_idle_system_sleep_wakelock(
+            true, false, true, true
+        ));
+        assert!(!should_hold_idle_system_sleep_wakelock(
+            true, true, false, true
+        ));
+        assert!(!should_hold_idle_system_sleep_wakelock(
+            false, false, false, true
+        ));
+    }
+
+    #[test]
+    fn idle_wakelock_acquires_once_and_releases_immediately() {
+        let mut holder = IdleSystemSleepWakeLock::new();
+        let acquired = AtomicUsize::new(0);
+        let dropped = Arc::new(AtomicUsize::new(0));
+
+        assert!(!holder.sync(false, || {
+            acquired.fetch_add(1, Ordering::SeqCst);
+            Some(CountingLock(dropped.clone()))
+        }));
+        assert_eq!(acquired.load(Ordering::SeqCst), 0);
+
+        assert!(holder.sync(true, || {
+            acquired.fetch_add(1, Ordering::SeqCst);
+            Some(CountingLock(dropped.clone()))
+        }));
+        assert_eq!(acquired.load(Ordering::SeqCst), 1);
+
+        // Idempotent while already held
+        assert!(holder.sync(true, || {
+            acquired.fetch_add(1, Ordering::SeqCst);
+            Some(CountingLock(dropped.clone()))
+        }));
+        assert_eq!(acquired.load(Ordering::SeqCst), 1);
+        assert_eq!(dropped.load(Ordering::SeqCst), 0);
+
+        // Disabling releases immediately
+        assert!(!holder.sync(false, || {
+            acquired.fetch_add(1, Ordering::SeqCst);
+            Some(CountingLock(dropped.clone()))
+        }));
+        assert_eq!(dropped.load(Ordering::SeqCst), 1);
+
+        // Re-acquiring and explicit release on shutdown
+        assert!(holder.sync(true, || {
+            acquired.fetch_add(1, Ordering::SeqCst);
+            Some(CountingLock(dropped.clone()))
+        }));
+        assert_eq!(acquired.load(Ordering::SeqCst), 2);
+        assert!(holder.release());
+        assert_eq!(dropped.load(Ordering::SeqCst), 2);
+        assert!(!holder.release());
     }
 }
