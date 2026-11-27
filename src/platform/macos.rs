@@ -134,6 +134,8 @@ extern "C" {
     fn MacSetMode(display: u32, width: u32, height: u32, tryHiDPI: bool) -> BOOL;
     fn CGWarpMouseCursorPosition(newCursorPosition: CGPoint) -> CGError;
     fn CGAssociateMouseAndMouseCursorPosition(connected: BooleanT) -> CGError;
+    fn MacLockScreenImmediate() -> bool;
+    fn MacGetSessionLockState() -> i32;
 }
 
 pub fn major_version() -> u32 {
@@ -832,7 +834,40 @@ pub fn is_prelogin() -> bool {
 //    <true/>
 // ...
 // ```
-pub fn is_locked() -> bool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SessionLockQuery {
+    Locked,
+    Unlocked,
+    Unavailable,
+}
+
+fn decode_session_lock_state(code: i32) -> SessionLockQuery {
+    match code {
+        1 => SessionLockQuery::Locked,
+        0 => SessionLockQuery::Unlocked,
+        _ => SessionLockQuery::Unavailable,
+    }
+}
+
+fn resolve_is_locked<F>(query: SessionLockQuery, fallback: F) -> bool
+where
+    F: FnOnce() -> bool,
+{
+    match query {
+        SessionLockQuery::Locked => true,
+        SessionLockQuery::Unlocked => false,
+        SessionLockQuery::Unavailable => fallback(),
+    }
+}
+
+fn parse_ioreg_is_locked(output: &str) -> bool {
+    // Although `"CGSSessionScreenIsLocked"=Yes` was printed on my macOS,
+    // I also check `"CGSSessionScreenIsLocked"=true` for better compability.
+    output.contains("\"CGSSessionScreenIsLocked\"=Yes")
+        || output.contains("\"CGSSessionScreenIsLocked\"=true")
+}
+
+fn is_locked_ioreg() -> bool {
     match std::process::Command::new("ioreg")
         .arg("-n")
         .arg("Root")
@@ -841,16 +876,18 @@ pub fn is_locked() -> bool {
     {
         Ok(output) => {
             let output_str = String::from_utf8_lossy(&output.stdout);
-            // Although `"CGSSessionScreenIsLocked"=Yes` was printed on my macOS,
-            // I also check `"CGSSessionScreenIsLocked"=true` for better compability.
-            output_str.contains("\"CGSSessionScreenIsLocked\"=Yes")
-                || output_str.contains("\"CGSSessionScreenIsLocked\"=true")
+            parse_ioreg_is_locked(&output_str)
         }
         Err(e) => {
             log::error!("Failed to query ioreg for the lock state: {}", e);
             false
         }
     }
+}
+
+pub fn is_locked() -> bool {
+    let query = decode_session_lock_state(unsafe { MacGetSessionLockState() });
+    resolve_is_locked(query, is_locked_ioreg)
 }
 
 pub fn is_logon_screen() -> bool {
@@ -870,13 +907,30 @@ pub fn run_as_user(arg: Vec<&str>) -> ResultType<Option<std::process::Child>> {
     Ok(Some(task))
 }
 
-pub fn lock_screen() {
+fn lock_screen_with<FPrimary, FFallback>(primary: FPrimary, fallback: FFallback)
+where
+    FPrimary: FnOnce() -> bool,
+    FFallback: FnOnce(),
+{
+    if !primary() {
+        fallback();
+    }
+}
+
+fn lock_screen_cgsession_fallback() {
     std::process::Command::new(
         "/System/Library/CoreServices/Menu Extras/User.menu/Contents/Resources/CGSession",
     )
     .arg("-suspend")
     .output()
     .ok();
+}
+
+pub fn lock_screen() {
+    lock_screen_with(
+        || unsafe { MacLockScreenImmediate() },
+        lock_screen_cgsession_fallback,
+    );
 }
 
 /// Starts the macOS system service IPC listener and the background
@@ -2268,5 +2322,62 @@ mod update_tests {
         }
 
         std::fs::remove_dir_all(test_dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod lock_screen_tests {
+    use super::{
+        decode_session_lock_state, lock_screen_with, parse_ioreg_is_locked, resolve_is_locked,
+        MacGetSessionLockState, SessionLockQuery,
+    };
+
+    #[test]
+    fn lock_screen_prefers_native_and_falls_back_on_failure() {
+        let mut fallback_called = false;
+        lock_screen_with(|| true, || fallback_called = true);
+        assert!(!fallback_called);
+
+        lock_screen_with(|| false, || fallback_called = true);
+        assert!(fallback_called);
+    }
+
+    #[test]
+    fn is_locked_prefers_cgsession_and_falls_back_when_unavailable() {
+        assert_eq!(decode_session_lock_state(1), SessionLockQuery::Locked);
+        assert_eq!(decode_session_lock_state(0), SessionLockQuery::Unlocked);
+        assert_eq!(decode_session_lock_state(-1), SessionLockQuery::Unavailable);
+
+        let mut fallback_called = false;
+        assert!(resolve_is_locked(SessionLockQuery::Locked, || {
+            fallback_called = true;
+            false
+        }));
+        assert!(!fallback_called);
+
+        assert!(!resolve_is_locked(SessionLockQuery::Unlocked, || {
+            fallback_called = true;
+            true
+        }));
+        assert!(!fallback_called);
+
+        assert!(resolve_is_locked(SessionLockQuery::Unavailable, || {
+            fallback_called = true;
+            true
+        }));
+        assert!(fallback_called);
+
+        assert!(parse_ioreg_is_locked(
+            r#""IOConsoleUsers" = ({"CGSSessionScreenIsLocked"=Yes})"#
+        ));
+        assert!(parse_ioreg_is_locked(
+            r#""IOConsoleUsers" = ({"CGSSessionScreenIsLocked"=true})"#
+        ));
+        assert!(!parse_ioreg_is_locked(
+            r#""IOConsoleUsers" = ({"kCGSSessionOnConsoleKey"=Yes})"#
+        ));
+
+        let code = unsafe { MacGetSessionLockState() };
+        assert!(matches!(code, -1 | 0 | 1));
     }
 }

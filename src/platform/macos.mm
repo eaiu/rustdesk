@@ -925,3 +925,72 @@ extern "C" bool MacSetPrivacyMode(bool on) {
         return TurnOffPrivacyModeInternal();
     }
 }
+
+#include <dlfcn.h>
+
+static bool ReadCFDictBool(CFDictionaryRef dict, CFStringRef key, bool *outValue) {
+    CFTypeRef val = CFDictionaryGetValue(dict, key);
+    if (!val) {
+        return false;
+    }
+    CFTypeID typeId = CFGetTypeID(val);
+    if (typeId == CFBooleanGetTypeID()) {
+        *outValue = CFBooleanGetValue(static_cast<CFBooleanRef>(val));
+        return true;
+    }
+    if (typeId == CFNumberGetTypeID()) {
+        int num = 0;
+        if (CFNumberGetValue(static_cast<CFNumberRef>(val), kCFNumberIntType, &num)) {
+            *outValue = (num != 0);
+            return true;
+        }
+    }
+    return false;
+}
+
+extern "C" bool MacLockScreenImmediate() {
+    using LockScreenImmediateFn = void (*)();
+    static LockScreenImmediateFn lockFn = []() -> LockScreenImmediateFn {
+        void *handle = dlopen(
+            "/System/Library/PrivateFrameworks/login.framework/Versions/Current/login",
+            RTLD_LAZY);
+        if (!handle) {
+            return nullptr;
+        }
+        void *sym = dlsym(handle, "SACLockScreenImmediate");
+        if (!sym) {
+            dlclose(handle);
+            return nullptr;
+        }
+        return reinterpret_cast<LockScreenImmediateFn>(sym);
+    }();
+    if (!lockFn) {
+        return false;
+    }
+    lockFn();
+    return true;
+}
+
+// Returns 1 when locked/off-console, 0 when unlocked on-console, -1 when unavailable.
+extern "C" int MacGetSessionLockState() {
+    CFDictionaryRef dict = CGSessionCopyCurrentDictionary();
+    if (!dict) {
+        return -1;
+    }
+    bool screenLocked = false;
+    bool hasScreenLocked = ReadCFDictBool(dict, CFSTR("CGSSessionScreenIsLocked"), &screenLocked);
+    bool onConsole = true;
+    bool hasOnConsole = ReadCFDictBool(dict, kCGSessionOnConsoleKey, &onConsole);
+    CFRelease(dict);
+
+    if (hasScreenLocked && screenLocked) {
+        return 1;
+    }
+    if (hasOnConsole && !onConsole) {
+        return 1;
+    }
+    if (hasScreenLocked || hasOnConsole) {
+        return 0;
+    }
+    return -1;
+}
