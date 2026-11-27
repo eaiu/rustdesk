@@ -42,26 +42,33 @@ class GestureHelp extends StatefulWidget {
       required this.touchMode,
       required this.onTouchModeChange,
       required this.virtualMouseMode,
-      this.inputModel})
+      this.inputModel,
+      this.twoFingerScroll = false,
+      this.onTwoFingerScrollChange})
       : super(key: key);
   final bool touchMode;
   final OnTouchModeChange onTouchModeChange;
   final VirtualMouseMode virtualMouseMode;
   final InputModel? inputModel;
+  final bool twoFingerScroll;
+  final ValueChanged<bool>? onTwoFingerScrollChange;
 
   @override
   State<StatefulWidget> createState() =>
-      _GestureHelpState(touchMode, virtualMouseMode);
+      _GestureHelpState(touchMode, virtualMouseMode, twoFingerScroll);
 }
 
 class _GestureHelpState extends State<GestureHelp> {
   late int _selectedIndex;
   late bool _touchMode;
+  late bool _twoFingerScroll;
   final VirtualMouseMode _virtualMouseMode;
 
-  _GestureHelpState(bool touchMode, VirtualMouseMode virtualMouseMode)
+  _GestureHelpState(
+      bool touchMode, VirtualMouseMode virtualMouseMode, bool twoFingerScroll)
       : _virtualMouseMode = virtualMouseMode {
     _touchMode = touchMode;
+    _twoFingerScroll = twoFingerScroll;
     _selectedIndex = _touchMode ? 1 : 0;
   }
 
@@ -272,6 +279,34 @@ class _GestureHelpState extends State<GestureHelp> {
                                     ],
                                   )),
                             )),
+                      Transform.translate(
+                        offset: const Offset(-10.0, 0.0),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Checkbox(
+                              value: _twoFingerScroll,
+                              onChanged: (value) {
+                                if (value == null) return;
+                                setState(() {
+                                  _twoFingerScroll = value;
+                                });
+                                widget.onTwoFingerScrollChange?.call(value);
+                              },
+                            ),
+                            InkWell(
+                              onTap: () {
+                                final next = !_twoFingerScroll;
+                                setState(() {
+                                  _twoFingerScroll = next;
+                                });
+                                widget.onTwoFingerScrollChange?.call(next);
+                              },
+                              child: Text(translate('Two-finger scroll')),
+                            ),
+                          ],
+                        ),
+                      ),
                     ],
                   ),
                 ),
@@ -298,13 +333,21 @@ class _GestureHelpState extends State<GestureHelp> {
                               translate("Mouse Drag")),
                           GestureInfo(
                               width,
-                              GestureIcons.iconGestureFThreeFingers,
-                              translate("Three-Finger vertically"),
+                              _twoFingerScroll
+                                  ? GestureIcons.iconGestureFDrag
+                                  : GestureIcons.iconGestureFThreeFingers,
+                              translate(_twoFingerScroll
+                                  ? "Two-finger vertically"
+                                  : "Three-Finger vertically"),
                               translate("Mouse Wheel")),
                           GestureInfo(
                               width,
-                              GestureIcons.iconGestureFDrag,
-                              translate("Two-Finger Move"),
+                              _twoFingerScroll
+                                  ? GestureIcons.iconGestureFThreeFingers
+                                  : GestureIcons.iconGestureFDrag,
+                              translate(_twoFingerScroll
+                                  ? "Three-finger move"
+                                  : "Two-Finger Move"),
                               translate("Canvas Move")),
                           GestureInfo(
                               width,
@@ -330,13 +373,21 @@ class _GestureHelpState extends State<GestureHelp> {
                               translate("Mouse Drag")),
                           GestureInfo(
                               width,
-                              GestureIcons.iconGestureFThreeFingers,
-                              translate("Three-Finger vertically"),
+                              _twoFingerScroll
+                                  ? GestureIcons.iconGestureFDrag
+                                  : GestureIcons.iconGestureFThreeFingers,
+                              translate(_twoFingerScroll
+                                  ? "Two-finger vertically"
+                                  : "Three-Finger vertically"),
                               translate("Mouse Wheel")),
                           GestureInfo(
                               width,
-                              GestureIcons.iconGestureFDrag,
-                              translate("Two-Finger Move"),
+                              _twoFingerScroll
+                                  ? GestureIcons.iconGestureFThreeFingers
+                                  : GestureIcons.iconGestureFDrag,
+                              translate(_twoFingerScroll
+                                  ? "Three-finger move"
+                                  : "Two-Finger Move"),
                               translate("Canvas Move")),
                           GestureInfo(
                               width,

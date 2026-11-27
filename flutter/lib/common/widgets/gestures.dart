@@ -10,6 +10,64 @@ enum GestureState {
   threeFingerVerticalDrag
 }
 
+enum TwoFingerGestureIntent {
+  undecided,
+  zoom,
+  scroll,
+}
+
+class TwoFingerGestureIntentResolver {
+  static const double kZoomScaleThreshold = 0.08;
+  static const double kScrollDistanceThreshold = 12.0;
+
+  TwoFingerGestureIntent _intent = TwoFingerGestureIntent.undecided;
+  Offset _accumulatedDelta = Offset.zero;
+  double _scrollIntegral = 0;
+
+  TwoFingerGestureIntent get intent => _intent;
+
+  void reset() {
+    _intent = TwoFingerGestureIntent.undecided;
+    _accumulatedDelta = Offset.zero;
+    _scrollIntegral = 0;
+  }
+
+  int update({
+    required double scale,
+    required Offset focalPointDelta,
+  }) {
+    if (_intent == TwoFingerGestureIntent.undecided) {
+      _accumulatedDelta += focalPointDelta;
+      if ((scale - 1.0).abs() >= kZoomScaleThreshold) {
+        _intent = TwoFingerGestureIntent.zoom;
+        return 0;
+      }
+      if (_accumulatedDelta.dy.abs() >= kScrollDistanceThreshold &&
+          _accumulatedDelta.dy.abs() >= _accumulatedDelta.dx.abs()) {
+        _intent = TwoFingerGestureIntent.scroll;
+        return _consumeScroll(_accumulatedDelta.dy);
+      }
+      return 0;
+    }
+    if (_intent == TwoFingerGestureIntent.scroll) {
+      return _consumeScroll(focalPointDelta.dy);
+    }
+    return 0;
+  }
+
+  int _consumeScroll(double dy) {
+    _scrollIntegral += dy / 4;
+    if (_scrollIntegral > 1) {
+      _scrollIntegral = 0;
+      return 1;
+    } else if (_scrollIntegral < -1) {
+      _scrollIntegral = 0;
+      return -1;
+    }
+    return 0;
+  }
+}
+
 class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
   CustomTouchGestureRecognizer({
     Object? debugOwner,

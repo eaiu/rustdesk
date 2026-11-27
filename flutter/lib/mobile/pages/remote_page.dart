@@ -957,6 +957,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               },
               virtualMouseMode: gFFI.ffiModel.virtualMouseMode,
               inputModel: gFFI.inputModel,
+              twoFingerScroll: gFFI.ffiModel.twoFingerScroll,
+              onTwoFingerScrollChange: (v) {
+                gFFI.ffiModel.setTwoFingerScroll(v);
+                bind.mainSetLocalOption(
+                    key: kOptionTwoFingerScroll, value: v ? 'Y' : 'N');
+              },
             )));
   }
 

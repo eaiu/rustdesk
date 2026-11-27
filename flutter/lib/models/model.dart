@@ -117,6 +117,7 @@ class FfiModel with ChangeNotifier {
   bool? _secure;
   bool? _direct;
   bool _touchMode = false;
+  bool _twoFingerScroll = false;
   late VirtualMouseMode virtualMouseMode;
   Timer? _timer;
   Timer? _restartReconnectDelayTimer;
@@ -159,6 +160,8 @@ class FfiModel with ChangeNotifier {
   bool get inputBlocked => _inputBlocked;
 
   bool get touchMode => _touchMode;
+
+  bool get twoFingerScroll => _twoFingerScroll;
 
   bool get isPeerAndroid => _pi.platform == kPeerPlatformAndroid;
   bool get isPeerMobile => isPeerAndroid;
@@ -215,6 +218,12 @@ class FfiModel with ChangeNotifier {
       _touchMode = !_touchMode;
       notifyListeners();
     }
+  }
+
+  setTwoFingerScroll(bool v) {
+    if (_twoFingerScroll == v) return;
+    _twoFingerScroll = v;
+    notifyListeners();
   }
 
   updatePermission(Map<String, dynamic> evt, String id) {
@@ -1409,6 +1418,8 @@ class FfiModel with ChangeNotifier {
       }
     }
     if (isMobile) {
+      _twoFingerScroll =
+          bind.mainGetLocalOption(key: kOptionTwoFingerScroll) == 'Y';
       virtualMouseMode.loadOptions();
     }
     if (connType == ConnType.fileTransfer) {
