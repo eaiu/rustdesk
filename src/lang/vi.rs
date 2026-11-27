@@ -832,5 +832,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("login-wayland-drm-tip", "Để truy cập màn hình đăng nhập Wayland, hãy thử chụp màn hình qua DRM hoặc chuyển nó sang X11."),
         ("Prevent idle system sleep", ""),
         ("prevent-idle-system-sleep-tip", ""),
+        ("Improved input method (IME) handling", ""),
     ].iter().cloned().collect();
 }

@@ -37,6 +37,10 @@ const kUCKeyActionDisplay: u16 = 3;
 const kUCKeyTranslateDeadKeysBit: OptionBits = 1 << 31;
 const BUF_LEN: usize = 4;
 const KEYBOARD_ERROR_LOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+const SECURE_INPUT_WARN_LOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
+// CoreGraphics CGEventKeyboardSetUnicodeString truncates strings longer than 20 UTF-16 units.
+const MAX_CGEVENT_UTF16_UNITS: usize = 20;
+const KEY_SEQUENCE_CLUSTER_PACE: std::time::Duration = std::time::Duration::from_millis(1);
 
 const MOUSE_EVENT_BUTTON_NUMBER_BACK: i64 = 3;
 const MOUSE_EVENT_BUTTON_NUMBER_FORWARD: i64 = 4;
@@ -88,6 +92,7 @@ extern "C" {
         ...
     ) -> *mut MyCGEvent;
     fn CGEventSourceKeyState(stateID: i32, key: u16) -> bool;
+    fn IsSecureEventInputEnabled() -> Boolean;
 }
 
 #[repr(C)]
@@ -118,6 +123,11 @@ pub struct Enigo {
 }
 
 impl Enigo {
+    /// Returns true when macOS Secure Event Input is active (e.g. password field).
+    pub fn is_secure_event_input_enabled() -> bool {
+        unsafe { IsSecureEventInputEnabled() != 0 }
+    }
+
     /// Set if ignore flags when posting events.
     pub fn set_ignore_flags(&mut self, ignore: bool) {
         self.ignore_flags = ignore;
@@ -419,29 +429,39 @@ impl KeyboardControllable for Enigo {
     }
 
     fn key_sequence(&mut self, sequence: &str) {
-        // NOTE(dustin): This is a fix for issue https://github.com/enigo-rs/enigo/issues/68
-        // TODO(dustin): This could be improved by aggregating 20 bytes worth of graphemes at a time
-        // but i am unsure what would happen for grapheme clusters greater than 20 bytes ...
-        use unicode_segmentation::UnicodeSegmentation;
-        let clusters = UnicodeSegmentation::graphemes(sequence, true).collect::<Vec<&str>>();
-        for cluster in clusters {
-            if let Some(src) = self.event_source.as_ref() {
-                if let Ok(event) = CGEvent::new_keyboard_event(src.clone(), 0, true) {
-                    event.set_string(cluster);
-                    self.post(event, None);
-                } else {
-                    hbb_common::throttled_log!(
-                        KEYBOARD_ERROR_LOG_INTERVAL,
-                        error,
-                        "Failed to inject macOS Enigo key-sequence: could not create keyboard event"
-                    );
-                }
+        if sequence.is_empty() {
+            return;
+        }
+        if Self::is_secure_event_input_enabled() {
+            hbb_common::throttled_log!(
+                SECURE_INPUT_WARN_LOG_INTERVAL,
+                warn,
+                "macOS Secure Event Input is active (e.g. password field); Unicode text injection may be ignored by the target app — switch to English keycode input or clipboard"
+            );
+        }
+        let Some(src) = self.event_source.as_ref() else {
+            hbb_common::throttled_log!(
+                KEYBOARD_ERROR_LOG_INTERVAL,
+                error,
+                "Failed to inject macOS Enigo key-sequence: event source is not initialized"
+            );
+            return;
+        };
+        let chunks = sequence_event_chunks(sequence);
+        let total = chunks.len();
+        for (idx, chunk) in chunks.into_iter().enumerate() {
+            if let Ok(event) = CGEvent::new_keyboard_event(src.clone(), 0, true) {
+                event.set_string(chunk);
+                self.post(event, None);
             } else {
                 hbb_common::throttled_log!(
                     KEYBOARD_ERROR_LOG_INTERVAL,
                     error,
-                    "Failed to inject macOS Enigo key-sequence: event source is not initialized"
+                    "Failed to inject macOS Enigo key-sequence: could not create keyboard event"
                 );
+            }
+            if idx + 1 < total {
+                std::thread::sleep(KEY_SEQUENCE_CLUSTER_PACE);
             }
         }
     }
@@ -917,3 +937,76 @@ fn get_map(name: &str, layout: *const u8) -> Map<char, CGKeyCode> {
     map
 }
 unsafe impl Send for Enigo {}
+
+fn split_utf16_chunks(text: &str, max_units: usize) -> Vec<&str> {
+    let limit = max_units.max(2);
+    let mut chunks = Vec::new();
+    let mut start = 0;
+    let mut units = 0;
+    for (idx, ch) in text.char_indices() {
+        let ch_units = ch.len_utf16();
+        if units + ch_units > limit && start < idx {
+            chunks.push(&text[start..idx]);
+            start = idx;
+            units = 0;
+        }
+        units += ch_units;
+    }
+    if start < text.len() {
+        chunks.push(&text[start..]);
+    }
+    chunks
+}
+
+fn sequence_event_chunks(sequence: &str) -> Vec<&str> {
+    use unicode_segmentation::UnicodeSegmentation;
+    let mut chunks = Vec::new();
+    for cluster in UnicodeSegmentation::graphemes(sequence, true) {
+        chunks.extend(split_utf16_chunks(cluster, MAX_CGEVENT_UTF16_UNITS));
+    }
+    chunks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sequence_event_chunks_preserves_long_chinese_sentence_order() {
+        let sentence = "今天下午三点在会议室开会，讨论《项目进度》与“发布计划”（含Emoji😀和ASCII 123）！";
+        let chunks = sequence_event_chunks(sentence);
+        assert_eq!(chunks.concat(), sentence);
+        assert_eq!(chunks.first(), Some(&"今"));
+        assert_eq!(chunks.last(), Some(&"！"));
+        assert!(chunks.contains(&"😀"));
+        assert!(chunks
+            .iter()
+            .all(|chunk| chunk.encode_utf16().count() <= MAX_CGEVENT_UTF16_UNITS));
+    }
+
+    #[test]
+    fn sequence_event_chunks_keeps_zwj_emoji_and_splits_oversized_clusters() {
+        let family = "👨‍👩‍👧‍👦";
+        assert_eq!(sequence_event_chunks(family), vec![family]);
+
+        let oversized = format!("a{}", "\u{0301}".repeat(25));
+        let chunks = sequence_event_chunks(&oversized);
+        assert!(chunks.len() > 1);
+        assert_eq!(chunks.concat(), oversized);
+        assert!(chunks
+            .iter()
+            .all(|chunk| chunk.encode_utf16().count() <= MAX_CGEVENT_UTF16_UNITS));
+    }
+
+    #[test]
+    fn split_utf16_chunks_does_not_split_surrogate_pairs_at_boundary() {
+        let text = format!("{}😀", "a".repeat(19));
+        let chunks = split_utf16_chunks(&text, MAX_CGEVENT_UTF16_UNITS);
+        assert_eq!(chunks, vec!["a".repeat(19).as_str(), "😀"]);
+    }
+
+    #[test]
+    fn secure_event_input_query_succeeds() {
+        let _ = Enigo::is_secure_event_input_enabled();
+    }
+}

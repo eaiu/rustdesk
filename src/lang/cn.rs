@@ -832,5 +832,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("login-wayland-drm-tip", "如需访问 Wayland 登录界面，请尝试 DRM 捕获屏幕，或将其切换到 X11。"),
         ("Prevent idle system sleep", "防止系统空闲睡眠"),
         ("prevent-idle-system-sleep-tip", "服务运行时防止系统因空闲进入睡眠，使显示器熄屏后仍可接收远程连接。"),
+        ("Improved input method (IME) handling", "改进的输入法处理"),
     ].iter().cloned().collect();
 }
