@@ -833,5 +833,9 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Two-finger scroll", ""),
         ("Two-finger vertically", ""),
         ("Three-finger move", ""),
+        ("Keep sessions connected in the background", ""),
+        ("keep-sessions-in-background-tip", ""),
+        ("Remote session open", ""),
+        ("session-keep-alive-paused-tip", ""),
    ].iter().cloned().collect();
 }
