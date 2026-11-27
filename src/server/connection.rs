@@ -1187,6 +1187,24 @@ impl Connection {
                                 )).await;
                             }
                         }
+                        #[cfg(target_os = "macos")]
+                        ipc::Data::PrivacyModeState((_, state, impl_key)) => {
+                            let back_state = match state {
+                                privacy_mode::PrivacyModeState::OffSucceeded => {
+                                    back_notification::PrivacyModeState::PrvOffSucceeded
+                                }
+                                privacy_mode::PrivacyModeState::OffByPeer => {
+                                    back_notification::PrivacyModeState::PrvOffByPeer
+                                }
+                                privacy_mode::PrivacyModeState::OffUnknown => {
+                                    back_notification::PrivacyModeState::PrvOffUnknown
+                                }
+                            };
+                            conn.send(crate::common::make_privacy_mode_msg(
+                                back_state,
+                                impl_key,
+                            )).await;
+                        }
                         #[cfg(all(target_os = "windows", feature = "flutter"))]
                         ipc::Data::PrinterData(data) => {
                             if Self::permission(keys::OPTION_ENABLE_REMOTE_PRINTER, &conn.control_permissions) {

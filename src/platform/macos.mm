@@ -302,17 +302,37 @@ extern "C" bool MacSetMode(CGDirectDisplayID display, uint32_t width, uint32_t h
     return ret;
 }
 
+#import <Carbon/Carbon.h>
+#include <atomic>
+
+typedef void (*MacPrivacyModeExitCallback)(int32_t reason);
+
+static const int32_t MAC_PRIVACY_EXIT_LOCAL_ESCAPE = 1;
+static const int32_t MAC_PRIVACY_EXIT_ERROR = 2;
+
+// Default local escape hotkey: Ctrl + Option + Command + P.
+static const CGKeyCode PRIVACY_ESCAPE_KEYCODE = kVK_ANSI_P;
+static const CGEventFlags PRIVACY_ESCAPE_REQUIRED_MODIFIERS =
+    kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskCommand;
+static const CGEventFlags PRIVACY_ESCAPE_CHECKED_MODIFIERS =
+    kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskCommand |
+    kCGEventFlagMaskShift;
+static const UInt32 PRIVACY_ESCAPE_HOTKEY_SIGNATURE = 'RDPV';
+static const UInt32 PRIVACY_ESCAPE_HOTKEY_ID = 1;
+
 static CFMachPortRef g_eventTap = NULL;
 static CFRunLoopSourceRef g_runLoopSource = NULL;
+static EventHotKeyRef g_escapeHotKeyRef = NULL;
+static EventHandlerRef g_escapeHotKeyHandler = NULL;
+static EventHandlerUPP g_escapeHotKeyUPP = NULL;
 static std::mutex g_privacyModeMutex;
 static bool g_privacyModeActive = false;
+static std::atomic<bool> g_privacyModeActiveAtomic(false);
+static std::atomic<uint64_t> g_privacySessionGen(0);
+static MacPrivacyModeExitCallback g_privacyModeExitCallback = nullptr;
 
-// Flag to request asynchronous shutdown of privacy mode.
-// This is set by DisplayReconfigurationCallback when an error occurs, instead of calling
-// TurnOffPrivacyModeInternal() directly from within the callback. This avoids potential
-// issues with unregistering a callback from within itself, which is not explicitly
-// guaranteed to be safe by Apple documentation.
-static bool g_privacyModeShutdownRequested = false;
+// Flag to deduplicate asynchronous shutdown requests (from local escape hotkey or display errors).
+static std::atomic<bool> g_privacyModeShutdownRequested(false);
 
 // Timestamp of the last display reconfiguration event (in milliseconds).
 // Used for debouncing rapid successive changes (e.g., multiple resolution changes).
@@ -421,32 +441,57 @@ static bool ApplyBlackoutToDisplay(CGDirectDisplayID display) {
 }
 
 // Forward declaration - defined later in the file
-// Must be called while holding g_privacyModeMutex
+// Must be called on the main thread while holding g_privacyModeMutex
 static bool TurnOffPrivacyModeInternal();
 
-// Helper function to schedule asynchronous shutdown of privacy mode.
-// This is called from DisplayReconfigurationCallback when an error occurs,
-// instead of calling TurnOffPrivacyModeInternal() directly. This avoids
-// potential issues with unregistering a callback from within itself.
-// Note: This function should be called while holding g_privacyModeMutex.
-static void ScheduleAsyncPrivacyModeShutdown(const char* reason) {
-    if (g_privacyModeShutdownRequested) {
-        // Already requested, no need to schedule again
+extern "C" void MacSetPrivacyModeExitCallback(MacPrivacyModeExitCallback callback) {
+    std::lock_guard<std::mutex> lock(g_privacyModeMutex);
+    g_privacyModeExitCallback = callback;
+}
+
+extern "C" bool MacIsPrivacyModeActive() {
+    return g_privacyModeActiveAtomic.load(std::memory_order_acquire);
+}
+
+// Requests asynchronous privacy mode teardown on the main queue and notifies Rust
+// on a background queue after releasing g_privacyModeMutex to avoid lock-order deadlocks.
+// Safe to call from event tap / hotkey / display callbacks without holding g_privacyModeMutex.
+static void RequestAsyncPrivacyModeExit(int32_t exitReason, const char* logReason) {
+    if (!g_privacyModeActiveAtomic.load(std::memory_order_acquire)) {
         return;
     }
-    g_privacyModeShutdownRequested = true;
-    NSLog(@"Privacy mode shutdown requested: %s", reason);
-    
-    // Schedule the actual shutdown on the main queue asynchronously
-    // This ensures we're outside the callback when we unregister it
+    uint64_t targetGen = g_privacySessionGen.load(std::memory_order_acquire);
+    if (g_privacyModeShutdownRequested.exchange(true, std::memory_order_acq_rel)) {
+        return;
+    }
+    NSLog(@"Privacy mode shutdown requested (%s, reason=%d)", logReason, exitReason);
+
     dispatch_async(dispatch_get_main_queue(), ^{
-        std::lock_guard<std::mutex> lock(g_privacyModeMutex);
-        if (g_privacyModeShutdownRequested && g_privacyModeActive) {
-            NSLog(@"Executing deferred privacy mode shutdown");
-            TurnOffPrivacyModeInternal();
+        MacPrivacyModeExitCallback callback = nullptr;
+        bool didTurnOff = false;
+        {
+            std::lock_guard<std::mutex> lock(g_privacyModeMutex);
+            if (g_privacyModeActive &&
+                g_privacySessionGen.load(std::memory_order_acquire) == targetGen) {
+                NSLog(@"Executing deferred privacy mode shutdown (reason=%d)", exitReason);
+                TurnOffPrivacyModeInternal();
+                didTurnOff = true;
+                callback = g_privacyModeExitCallback;
+            }
+            if (g_privacySessionGen.load(std::memory_order_acquire) == targetGen) {
+                g_privacyModeShutdownRequested.store(false, std::memory_order_release);
+            }
         }
-        g_privacyModeShutdownRequested = false;
+        if (didTurnOff && callback != nullptr) {
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                callback(exitReason);
+            });
+        }
     });
+}
+
+static void ScheduleAsyncPrivacyModeShutdown(const char* reason) {
+    RequestAsyncPrivacyModeExit(MAC_PRIVACY_EXIT_ERROR, reason);
 }
 
 // Helper function to apply blackout to all online displays.
@@ -646,6 +691,116 @@ static void DisplayReconfigurationCallback(CGDirectDisplayID display, CGDisplayC
     }
 }
 
+static bool IsPrivacyEscapeHotkeyEvent(CGEventType type, CGEventRef event) {
+    if (type != kCGEventKeyDown) {
+        return false;
+    }
+    CGKeyCode keyCode = (CGKeyCode)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
+    if (keyCode != PRIVACY_ESCAPE_KEYCODE) {
+        return false;
+    }
+    CGEventFlags flags = CGEventGetFlags(event) & PRIVACY_ESCAPE_CHECKED_MODIFIERS;
+    return flags == PRIVACY_ESCAPE_REQUIRED_MODIFIERS;
+}
+
+static OSStatus EscapeHotKeyHandler(EventHandlerCallRef nextHandler, EventRef event, void *userData) {
+    (void)nextHandler;
+    (void)userData;
+    EventHotKeyID hotKeyID;
+    OSStatus status = GetEventParameter(
+        event,
+        kEventParamDirectObject,
+        typeEventHotKeyID,
+        NULL,
+        sizeof(hotKeyID),
+        NULL,
+        &hotKeyID
+    );
+    if (status == noErr &&
+        hotKeyID.signature == PRIVACY_ESCAPE_HOTKEY_SIGNATURE &&
+        hotKeyID.id == PRIVACY_ESCAPE_HOTKEY_ID) {
+        RequestAsyncPrivacyModeExit(MAC_PRIVACY_EXIT_LOCAL_ESCAPE, "Local escape hotkey (Carbon)");
+        return noErr;
+    }
+    return eventNotHandledErr;
+}
+
+// Best-effort Carbon hotkey backup in case the event tap is temporarily disabled.
+// Must be called on the main thread while holding g_privacyModeMutex.
+static void SetupEscapeHotKeyOnMainThread() {
+    if (![NSThread isMainThread] || g_escapeHotKeyRef != NULL) {
+        return;
+    }
+    EventTargetRef target = GetApplicationEventTarget();
+    if (target == NULL) {
+        NSLog(@"MacSetPrivacyMode: GetApplicationEventTarget returned NULL; Carbon escape hotkey disabled.");
+        return;
+    }
+    EventTypeSpec eventSpec;
+    eventSpec.eventClass = kEventClassKeyboard;
+    eventSpec.eventKind = kEventHotKeyPressed;
+
+    g_escapeHotKeyUPP = NewEventHandlerUPP(EscapeHotKeyHandler);
+    OSStatus status = InstallEventHandler(
+        target,
+        g_escapeHotKeyUPP,
+        1,
+        &eventSpec,
+        NULL,
+        &g_escapeHotKeyHandler
+    );
+    if (status != noErr) {
+        NSLog(@"MacSetPrivacyMode: Failed to install Carbon escape hotkey handler (status %d)", (int)status);
+        if (g_escapeHotKeyUPP != NULL) {
+            DisposeEventHandlerUPP(g_escapeHotKeyUPP);
+            g_escapeHotKeyUPP = NULL;
+        }
+        g_escapeHotKeyHandler = NULL;
+        return;
+    }
+
+    EventHotKeyID hotKeyID;
+    hotKeyID.signature = PRIVACY_ESCAPE_HOTKEY_SIGNATURE;
+    hotKeyID.id = PRIVACY_ESCAPE_HOTKEY_ID;
+    status = RegisterEventHotKey(
+        PRIVACY_ESCAPE_KEYCODE,
+        controlKey | optionKey | cmdKey,
+        hotKeyID,
+        target,
+        0,
+        &g_escapeHotKeyRef
+    );
+    if (status != noErr) {
+        NSLog(@"MacSetPrivacyMode: Failed to register Carbon escape hotkey (status %d)", (int)status);
+        RemoveEventHandler(g_escapeHotKeyHandler);
+        g_escapeHotKeyHandler = NULL;
+        if (g_escapeHotKeyUPP != NULL) {
+            DisposeEventHandlerUPP(g_escapeHotKeyUPP);
+            g_escapeHotKeyUPP = NULL;
+        }
+        g_escapeHotKeyRef = NULL;
+    }
+}
+
+// Must be called on the main thread while holding g_privacyModeMutex.
+static void TeardownEscapeHotKeyOnMainThread() {
+    if (![NSThread isMainThread]) {
+        return;
+    }
+    if (g_escapeHotKeyRef != NULL) {
+        UnregisterEventHotKey(g_escapeHotKeyRef);
+        g_escapeHotKeyRef = NULL;
+    }
+    if (g_escapeHotKeyHandler != NULL) {
+        RemoveEventHandler(g_escapeHotKeyHandler);
+        g_escapeHotKeyHandler = NULL;
+    }
+    if (g_escapeHotKeyUPP != NULL) {
+        DisposeEventHandlerUPP(g_escapeHotKeyUPP);
+        g_escapeHotKeyUPP = NULL;
+    }
+}
+
 CGEventRef MyEventTapCallback(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *refcon) {
     (void)proxy;
     (void)refcon;
@@ -673,105 +828,69 @@ CGEventRef MyEventTapCallback(CGEventTapProxy proxy, CGEventType type, CGEventRe
     if (userData == ENIGO_INPUT_EXTRA_VALUE) {
         return event;
     }
-    // Block local physical HID input.
+    // Block local physical HID input, while recognizing the local escape hotkey asynchronously.
     if (CGEventGetIntegerValueField(event, kCGEventSourceStateID) == kCGEventSourceStateHIDSystemState) {
+        if (IsPrivacyEscapeHotkeyEvent(type, event)) {
+            RequestAsyncPrivacyModeExit(MAC_PRIVACY_EXIT_LOCAL_ESCAPE, "Local escape hotkey (CGEventTap)");
+        }
         return NULL;
     }
     return event;
 }
 
-// Helper function to set up EventTap on the main thread
-// Returns true if EventTap was successfully created and enabled
+// Must be called on the main thread while holding g_privacyModeMutex.
+// Returns true if EventTap was successfully created and enabled.
 static bool SetupEventTapOnMainThread() {
-    __block bool success = false;
-    
-    void (^setupBlock)(void) = ^{
-        if (g_eventTap) {
-            // Already set up
-            success = true;
-            return;
-        }
-        
-        // Note: kCGEventTapDisabledByTimeout and kCGEventTapDisabledByUserInput are special
-        // notification types (0xFFFFFFFE and 0xFFFFFFFF) that are delivered via the callback's
-        // type parameter, not through the event mask. They should NOT be included in eventMask
-        // as bit-shifting by these values causes undefined behavior.
-        CGEventMask eventMask = (1 << kCGEventKeyDown) | (1 << kCGEventKeyUp) |
-                                (1 << kCGEventLeftMouseDown) | (1 << kCGEventLeftMouseUp) |
-                                (1 << kCGEventRightMouseDown) | (1 << kCGEventRightMouseUp) |
-                                (1 << kCGEventOtherMouseDown) | (1 << kCGEventOtherMouseUp) |
-                                (1 << kCGEventLeftMouseDragged) | (1 << kCGEventRightMouseDragged) |
-                                (1 << kCGEventOtherMouseDragged) |
-                                (1 << kCGEventMouseMoved) | (1 << kCGEventScrollWheel);
-        
-        g_eventTap = CGEventTapCreate(kCGHIDEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault,
-                                      eventMask, MyEventTapCallback, NULL);
-        if (g_eventTap) {
-            g_runLoopSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, g_eventTap, 0);
-            CFRunLoopAddSource(CFRunLoopGetMain(), g_runLoopSource, kCFRunLoopCommonModes);
-            CGEventTapEnable(g_eventTap, true);
-            success = true;
-        } else {
-            NSLog(@"MacSetPrivacyMode: Failed to create CGEventTap; input blocking not enabled.");
-            success = false;
-        }
-    };
-    
-    // Execute on main thread to ensure CFRunLoop operations are safe.
-    // Use dispatch_sync if not on main thread, otherwise execute directly to avoid deadlock.
-    //
-    // IMPORTANT: Potential deadlock consideration:
-    // Using dispatch_sync while holding g_privacyModeMutex could deadlock if the main thread
-    // tries to acquire g_privacyModeMutex. Currently this is safe because:
-    // 1. MacSetPrivacyMode (which holds the mutex) is only called from background threads
-    // 2. The main thread never directly calls MacSetPrivacyMode
-    // If this assumption changes in the future, consider releasing the mutex before dispatch_sync
-    // or restructuring the locking strategy.
-    if ([NSThread isMainThread]) {
-        setupBlock();
-    } else {
-        dispatch_sync(dispatch_get_main_queue(), setupBlock);
+    if (![NSThread isMainThread]) {
+        NSLog(@"SetupEventTapOnMainThread must be called on the main thread");
+        return false;
+    }
+    if (g_eventTap) {
+        return true;
     }
     
-    return success;
+    // Note: kCGEventTapDisabledByTimeout and kCGEventTapDisabledByUserInput are special
+    // notification types (0xFFFFFFFE and 0xFFFFFFFF) that are delivered via the callback's
+    // type parameter, not through the event mask. They should NOT be included in eventMask
+    // as bit-shifting by these values causes undefined behavior.
+    CGEventMask eventMask = (1 << kCGEventKeyDown) | (1 << kCGEventKeyUp) |
+                            (1 << kCGEventLeftMouseDown) | (1 << kCGEventLeftMouseUp) |
+                            (1 << kCGEventRightMouseDown) | (1 << kCGEventRightMouseUp) |
+                            (1 << kCGEventOtherMouseDown) | (1 << kCGEventOtherMouseUp) |
+                            (1 << kCGEventLeftMouseDragged) | (1 << kCGEventRightMouseDragged) |
+                            (1 << kCGEventOtherMouseDragged) |
+                            (1 << kCGEventMouseMoved) | (1 << kCGEventScrollWheel);
+    
+    g_eventTap = CGEventTapCreate(kCGHIDEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault,
+                                  eventMask, MyEventTapCallback, NULL);
+    if (g_eventTap) {
+        g_runLoopSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, g_eventTap, 0);
+        CFRunLoopAddSource(CFRunLoopGetMain(), g_runLoopSource, kCFRunLoopCommonModes);
+        CGEventTapEnable(g_eventTap, true);
+        return true;
+    }
+    NSLog(@"MacSetPrivacyMode: Failed to create CGEventTap; input blocking not enabled.");
+    return false;
 }
 
-// Helper function to tear down EventTap on the main thread
+// Must be called on the main thread while holding g_privacyModeMutex.
 static void TeardownEventTapOnMainThread() {
-    void (^teardownBlock)(void) = ^{
-        if (g_eventTap) {
-            CGEventTapEnable(g_eventTap, false);
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), g_runLoopSource, kCFRunLoopCommonModes);
-            CFRelease(g_runLoopSource);
-            CFRelease(g_eventTap);
-            g_eventTap = NULL;
-            g_runLoopSource = NULL;
-        }
-    };
-    
-    // Execute on main thread to ensure CFRunLoop operations are safe.
-    //
-    // NOTE: We use dispatch_sync here instead of dispatch_async because:
-    // 1. TurnOffPrivacyModeInternal() expects EventTap to be fully torn down before
-    //    proceeding with gamma restoration - using async would cause race conditions.
-    // 2. The caller (MacSetPrivacyMode) needs deterministic cleanup order.
-    //
-    // IMPORTANT: Potential deadlock consideration (same as SetupEventTapOnMainThread):
-    // Using dispatch_sync while holding g_privacyModeMutex could deadlock if the main thread
-    // tries to acquire g_privacyModeMutex. Currently this is safe because:
-    // 1. MacSetPrivacyMode (which holds the mutex) is only called from background threads
-    // 2. The main thread never directly calls MacSetPrivacyMode
-    // If this assumption changes in the future, consider releasing the mutex before dispatch_sync
-    // or restructuring the locking strategy.
-    if ([NSThread isMainThread]) {
-        teardownBlock();
-    } else {
-        dispatch_sync(dispatch_get_main_queue(), teardownBlock);
+    if (![NSThread isMainThread]) {
+        NSLog(@"TeardownEventTapOnMainThread must be called on the main thread");
+        return;
+    }
+    if (g_eventTap) {
+        CGEventTapEnable(g_eventTap, false);
+        CFRunLoopRemoveSource(CFRunLoopGetMain(), g_runLoopSource, kCFRunLoopCommonModes);
+        CFRelease(g_runLoopSource);
+        CFRelease(g_eventTap);
+        g_eventTap = NULL;
+        g_runLoopSource = NULL;
     }
 }
 
-// Internal function to turn off privacy mode without acquiring the mutex
-// Must be called while holding g_privacyModeMutex
+// Internal function to turn off privacy mode without acquiring the mutex.
+// Must be called on the main thread while holding g_privacyModeMutex.
 static bool TurnOffPrivacyModeInternal() {
     if (!g_privacyModeActive) {
         return true;
@@ -780,7 +899,8 @@ static bool TurnOffPrivacyModeInternal() {
     // 1. Unregister display reconfiguration callback
     CGDisplayRemoveReconfigurationCallback(DisplayReconfigurationCallback, NULL);
     
-    // 2. Input - restore (tear down EventTap on main thread)
+    // 2. Tear down local escape hotkey backup and input EventTap
+    TeardownEscapeHotKeyOnMainThread();
     TeardownEventTapOnMainThread();
 
     // 3. Gamma - restore using UUID to find current DisplayID
@@ -794,7 +914,8 @@ static bool TurnOffPrivacyModeInternal() {
     // Clean up
     g_originalGammas.clear();
     g_privacyModeActive = false;
-    g_privacyModeShutdownRequested = false;
+    g_privacyModeActiveAtomic.store(false, std::memory_order_release);
+    g_privacyModeShutdownRequested.store(false, std::memory_order_release);
     g_lastReconfigTimestamp = 0;
     g_blackoutReapplicationScheduled = false;
     
@@ -802,19 +923,18 @@ static bool TurnOffPrivacyModeInternal() {
 }
 
 extern "C" bool MacSetPrivacyMode(bool on) {
-    if (!on && ![NSThread isMainThread]) {
+    if (![NSThread isMainThread]) {
         {
             std::lock_guard<std::mutex> lock(g_privacyModeMutex);
-            if (!g_privacyModeActive) {
+            if (g_privacyModeActive == on) {
                 return true;
             }
         }
-        // The blackout monitor, the reconfiguration callback and the deferred shutdown lock
-        // g_privacyModeMutex on the main thread, so the teardown must not wait for the main
-        // queue while holding the mutex. Turn privacy mode off on the main queue instead.
-        __block bool result = true;
+        // Main-thread callbacks (blackout monitor, display reconfiguration, deferred shutdown)
+        // acquire g_privacyModeMutex, so never wait on the main queue while holding the mutex.
+        __block bool result = false;
         dispatch_sync(dispatch_get_main_queue(), ^{
-            result = MacSetPrivacyMode(false);
+            result = MacSetPrivacyMode(on);
         });
         return result;
     }
@@ -825,10 +945,11 @@ extern "C" bool MacSetPrivacyMode(bool on) {
             return true;
         }
         
-        // 1. Input Blocking - set up EventTap on main thread
+        // 1. Input Blocking - set up EventTap and backup Carbon escape hotkey on main thread
         if (!SetupEventTapOnMainThread()) {
             return false;
         }
+        SetupEscapeHotKeyOnMainThread();
 
         // 2. Register display reconfiguration callback to handle hot-plug events
         CGDisplayRegisterReconfigurationCallback(DisplayReconfigurationCallback, NULL);
@@ -854,6 +975,7 @@ extern "C" bool MacSetPrivacyMode(bool on) {
                 // Therefore, we must abort the entire operation and clean up any resources
                 // already allocated (like event taps and reconfiguration callbacks).
                 CGDisplayRemoveReconfigurationCallback(DisplayReconfigurationCallback, NULL);
+                TeardownEscapeHotKeyOnMainThread();
                 TeardownEventTapOnMainThread();
                 // Restore gamma for displays that were already blacked out before this failure
                 if (!RestoreAllGammas()) {
@@ -907,6 +1029,7 @@ extern "C" bool MacSetPrivacyMode(bool on) {
             NSLog(@"MacSetPrivacyMode: Failed to blackout all displays (%u/%u succeeded)", blackoutSuccessCount, blackoutAttemptCount);
             // Clean up: unregister callback and disable event tap since we're failing
             CGDisplayRemoveReconfigurationCallback(DisplayReconfigurationCallback, NULL);
+            TeardownEscapeHotKeyOnMainThread();
             TeardownEventTapOnMainThread();
             // Restore gamma for displays that were successfully blacked out
             if (!RestoreAllGammas()) {
@@ -918,7 +1041,10 @@ extern "C" bool MacSetPrivacyMode(bool on) {
             return false;
         }
         
+        g_privacySessionGen.fetch_add(1, std::memory_order_acq_rel);
+        g_privacyModeShutdownRequested.store(false, std::memory_order_release);
         g_privacyModeActive = true;
+        g_privacyModeActiveAtomic.store(true, std::memory_order_release);
         return true;
 
     } else {

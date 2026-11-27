@@ -412,6 +412,12 @@ pub fn turn_off_privacy(conn_id: i32, state: Option<PrivacyModeState>) -> Option
     )
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn with_privacy_mode<R>(f: impl FnOnce(&mut dyn PrivacyMode) -> R) -> Option<R> {
+    let mut privacy_mode_lock = PRIVACY_MODE.lock().unwrap();
+    Some(f(privacy_mode_lock.as_mut()?.as_mut()))
+}
+
 #[inline]
 pub fn check_on_conn_id(conn_id: i32) -> Option<ResultType<bool>> {
     Some(
