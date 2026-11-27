@@ -1358,6 +1358,7 @@ impl Connection {
                 }
             }
         }
+        release_all_on_disconnect();
         #[cfg(target_os = "linux")]
         clear_remapped_keycode();
         log::debug!("Input thread exited");

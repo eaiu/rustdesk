@@ -492,7 +492,7 @@ fn run_window_focus(sp: EmptyExtraFieldService, state: &mut StateWindowFocus) ->
     Ok(())
 }
 
-#[derive(Copy, Clone, PartialEq, Eq, Hash)]
+#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
 enum KeysDown {
     RdevKey(RawKey),
     EnigoKey(u64),
@@ -983,6 +983,8 @@ fn record_key_to_key(record_key: u64) -> Option<Key> {
 
 pub fn release_device_modifiers() {
     let mut en = ENIGO.lock().unwrap();
+    #[cfg(target_os = "macos")]
+    en.reset_flag();
     for modifier in [
         Key::Shift,
         Key::Control,
@@ -1007,7 +1009,10 @@ fn release_record_key(record_key: KeysDown) {
         }
         KeysDown::EnigoKey(key) => {
             if let Some(key) = record_key_to_key(key) {
-                ENIGO.lock().unwrap().key_up(key);
+                let mut en = ENIGO.lock().unwrap();
+                #[cfg(target_os = "macos")]
+                en.reset_flag();
+                en.key_up(key);
                 log::debug!("Fixed {:?} timeout", key);
             }
         }
@@ -1019,17 +1024,83 @@ fn release_record_key(record_key: KeysDown) {
     func();
 }
 
-fn fix_key_down_timeout(force: bool) {
-    let key_down = KEYS_DOWN.lock().unwrap();
-    if key_down.is_empty() {
-        return;
+fn take_keys_down_from(
+    keys_down: &mut HashMap<KeysDown, Instant>,
+    force: bool,
+    now: Instant,
+) -> Vec<KeysDown> {
+    if keys_down.is_empty() {
+        return Vec::new();
     }
-    let cloned = (*key_down).clone();
-    drop(key_down);
+    if force {
+        return keys_down.drain().map(|(k, _)| k).collect();
+    }
+    let expired: Vec<KeysDown> = keys_down
+        .iter()
+        .filter_map(|(k, pressed_at)| {
+            (now.saturating_duration_since(*pressed_at).as_millis() >= 360_000).then_some(*k)
+        })
+        .collect();
+    for k in &expired {
+        keys_down.remove(k);
+    }
+    expired
+}
 
-    for (record_key, time) in cloned.into_iter() {
-        if force || time.elapsed().as_millis() >= 360_000 {
-            record_pressed_key(record_key, false);
+fn fix_key_down_timeout(force: bool) {
+    let to_release = {
+        let mut key_down = KEYS_DOWN.lock().unwrap();
+        take_keys_down_from(&mut key_down, force, Instant::now())
+    };
+    for record_key in to_release {
+        release_record_key(record_key);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn release_keys_and_reset_macos(keys: Vec<KeysDown>) {
+    ENIGO.lock().unwrap().reset_flag();
+    for record_key in keys {
+        match record_key {
+            KeysDown::RdevKey(raw_key) => {
+                simulate_(&EventType::KeyRelease(RdevKey::RawKey(raw_key)));
+            }
+            KeysDown::EnigoKey(key) => {
+                if let Some(key) = record_key_to_key(key) {
+                    ENIGO.lock().unwrap().key_up(key);
+                    log::debug!("Released {:?} on disconnect", key);
+                }
+            }
+        }
+    }
+    release_device_modifiers();
+    let capslock_down = unsafe {
+        let _lock = VIRTUAL_INPUT_MTX.lock();
+        VIRTUAL_INPUT_STATE
+            .as_ref()
+            .map(|state| state.capslock_down)
+            .unwrap_or(false)
+    };
+    if capslock_down {
+        release_capslock();
+    }
+    reset_input();
+}
+
+pub fn release_all_on_disconnect() {
+    let keys = {
+        let mut key_down = KEYS_DOWN.lock().unwrap();
+        take_keys_down_from(&mut key_down, true, Instant::now())
+    };
+    #[cfg(target_os = "macos")]
+    {
+        QUEUE.exec_async(move || {
+            release_keys_and_reset_macos(keys);
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        for record_key in keys {
             release_record_key(record_key);
         }
     }
@@ -2813,6 +2884,26 @@ mod cursor_shape_tests {
             cursor_data_message(u64::MAX - 1).is_none(),
             "a reset forgets them"
         );
+    }
+
+    #[test]
+    fn take_keys_down_from_drains_all_when_forced_and_only_expired_otherwise() {
+        let now = Instant::now();
+        let shift_key = KeysDown::EnigoKey(ControlKey::Shift.value() as u64);
+        let ctrl_key = KeysDown::EnigoKey(ControlKey::Control.value() as u64);
+
+        let mut keys = HashMap::from([
+            (shift_key, now - Duration::from_secs(400)),
+            (ctrl_key, now - Duration::from_secs(10)),
+        ]);
+        let expired = take_keys_down_from(&mut keys, false, now);
+        assert_eq!(expired, vec![shift_key]);
+        assert_eq!(keys.len(), 1);
+        assert!(keys.contains_key(&ctrl_key));
+
+        let forced = take_keys_down_from(&mut keys, true, now);
+        assert_eq!(forced, vec![ctrl_key]);
+        assert!(keys.is_empty());
     }
 }
 
