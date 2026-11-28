@@ -830,5 +830,13 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("drm-capture-tip", ""),
         ("wayland-drm-tip", ""),
         ("login-wayland-drm-tip", ""),
+        ("Privacy screen style", ""),
+        ("Pure black", ""),
+        ("Custom image", ""),
+        ("Custom text", ""),
+        ("Choose image", ""),
+        ("No image selected", ""),
+        ("mac-privacy-overlay-text-tip", ""),
+        ("mac-privacy-escape-shortcut-tip", ""),
     ].iter().cloned().collect();
 }

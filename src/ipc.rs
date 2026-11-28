@@ -1106,6 +1106,10 @@ async fn handle(data: Data, stream: &mut Connection) {
                     return;
                 }
                 allow_err!(stream.send(&Data::Options(None)).await);
+                #[cfg(target_os = "macos")]
+                if crate::privacy_mode::is_in_privacy_mode() {
+                    crate::privacy_mode::macos::configure_overlay_from_config();
+                }
                 // Not from a UI that hosts this IPC itself: its copy of the config can be older
                 // than the service's, and the sync sends all of it.
                 #[cfg(all(target_os = "linux", feature = "drm"))]

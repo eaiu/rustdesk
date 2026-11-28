@@ -2015,6 +2015,7 @@ class _DisplayState extends State<_Display> {
       codec(context),
       if (isDesktop) trackpadSpeed(context),
       if (!isWeb) privacyModeImpl(context),
+      if (isMacOS) const _MacPrivacyOverlaySettings(),
       other(context),
     ]).marginOnly(bottom: _kListViewBottomMargin);
   }
@@ -2268,6 +2269,212 @@ class _DisplayState extends State<_Display> {
     final children =
         otherDefaultSettings().map((e) => otherRow(e.$1, e.$2)).toList();
     return _Card(title: 'Other Default Options', children: children);
+  }
+}
+
+class _MacPrivacyOverlaySettings extends StatefulWidget {
+  const _MacPrivacyOverlaySettings({Key? key}) : super(key: key);
+
+  @override
+  State<_MacPrivacyOverlaySettings> createState() =>
+      _MacPrivacyOverlaySettingsState();
+}
+
+class _MacPrivacyOverlaySettingsState
+    extends State<_MacPrivacyOverlaySettings> {
+  late final TextEditingController _textController;
+  late String _savedText;
+
+  static String _normalizeStyle(String raw) {
+    final normalized = raw.trim().toLowerCase();
+    if (normalized == kMacPrivacyModeStyleImage) {
+      return kMacPrivacyModeStyleImage;
+    }
+    if (normalized == kMacPrivacyModeStyleText) {
+      return kMacPrivacyModeStyleText;
+    }
+    return kMacPrivacyModeStyleBlack;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _savedText = bind.mainGetOptionSync(key: kOptionMacPrivacyModeText);
+    _textController = TextEditingController(text: _savedText);
+  }
+
+  @override
+  void dispose() {
+    _textController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _onStyleChanged(String value) async {
+    await bind.mainSetOption(key: kOptionMacPrivacyModeStyle, value: value);
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
+  Future<void> _pickImage() async {
+    try {
+      final result = await FilePicker.platform.pickFiles(
+        type: FileType.image,
+      );
+      final pickedPath = (result != null && result.files.isNotEmpty)
+          ? result.files.first.path
+          : null;
+      if (pickedPath != null && pickedPath.isNotEmpty) {
+        await bind.mainSetOption(
+          key: kOptionMacPrivacyModeImagePath,
+          value: pickedPath,
+        );
+        if (mounted) {
+          setState(() {});
+        }
+      }
+    } catch (e) {
+      debugPrint('Failed to pick privacy overlay image: $e');
+    }
+  }
+
+  Future<void> _clearImage() async {
+    await bind.mainSetOption(key: kOptionMacPrivacyModeImagePath, value: '');
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
+  Future<void> _saveCustomText() async {
+    final text = _textController.text;
+    await bind.mainSetOption(key: kOptionMacPrivacyModeText, value: text);
+    _savedText = text;
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final style = _normalizeStyle(
+      bind.mainGetOptionSync(key: kOptionMacPrivacyModeStyle),
+    );
+    final isStyleFixed = isOptionFixed(kOptionMacPrivacyModeStyle);
+    final isImageFixed = isOptionFixed(kOptionMacPrivacyModeImagePath);
+    final isTextFixed = isOptionFixed(kOptionMacPrivacyModeText);
+    final imagePath =
+        bind.mainGetOptionSync(key: kOptionMacPrivacyModeImagePath).trim();
+    final imageFile = imagePath.isNotEmpty ? File(imagePath) : null;
+    final hasImageFile = imageFile != null && imageFile.existsSync();
+    final subtleTextStyle = TextStyle(
+      fontSize: 12,
+      color: Theme.of(context).hintColor,
+    );
+
+    return _Card(
+      title: 'Privacy screen style',
+      children: [
+        _Radio<String>(
+          context,
+          value: kMacPrivacyModeStyleBlack,
+          groupValue: style,
+          label: 'Pure black',
+          onChanged: isStyleFixed ? null : _onStyleChanged,
+        ),
+        _Radio<String>(
+          context,
+          value: kMacPrivacyModeStyleImage,
+          groupValue: style,
+          label: 'Custom image',
+          onChanged: isStyleFixed ? null : _onStyleChanged,
+        ),
+        if (style == kMacPrivacyModeStyleImage)
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (hasImageFile)
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(6),
+                  child: Container(
+                    height: 96,
+                    width: double.infinity,
+                    color: Colors.black,
+                    child: Image.file(
+                      imageFile,
+                      fit: BoxFit.contain,
+                      errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+                    ),
+                  ),
+                ).marginOnly(bottom: 8),
+              Tooltip(
+                message: imagePath,
+                child: Text(
+                  imagePath.isNotEmpty
+                      ? imagePath
+                      : translate('No image selected'),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: subtleTextStyle,
+                ),
+              ).marginOnly(bottom: 8),
+              Row(
+                children: [
+                  ElevatedButton(
+                    onPressed: isImageFixed ? null : _pickImage,
+                    child: Text(translate('Choose image')),
+                  ),
+                  const SizedBox(width: 8),
+                  OutlinedButton(
+                    onPressed:
+                        (!isImageFixed && imagePath.isNotEmpty) ? _clearImage : null,
+                    child: Text(translate('Clear')),
+                  ),
+                ],
+              ),
+            ],
+          ).marginOnly(left: _kContentHSubMargin, top: 4, bottom: 4),
+        _Radio<String>(
+          context,
+          value: kMacPrivacyModeStyleText,
+          groupValue: style,
+          label: 'Custom text',
+          onChanged: isStyleFixed ? null : _onStyleChanged,
+        ),
+        if (style == kMacPrivacyModeStyleText)
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _textController,
+                  enabled: !isTextFixed,
+                  onChanged: (_) => setState(() {}),
+                  onSubmitted: isTextFixed ? null : (_) => _saveCustomText(),
+                  decoration: InputDecoration(
+                    hintText: translate('mac-privacy-overlay-text-tip'),
+                    contentPadding: const EdgeInsets.symmetric(
+                      vertical: 12,
+                      horizontal: 12,
+                    ),
+                  ),
+                ).marginOnly(right: 10),
+              ),
+              ElevatedButton(
+                onPressed: (!isTextFixed && _textController.text != _savedText)
+                    ? _saveCustomText
+                    : null,
+                child: Text(translate('Save')),
+              ),
+            ],
+          ).marginOnly(left: _kContentHSubMargin, top: 4, bottom: 4),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: Text(
+            translate('mac-privacy-escape-shortcut-tip'),
+            style: subtleTextStyle,
+          ),
+        ).marginOnly(left: _kContentHMargin, top: 6),
+      ],
+    );
   }
 }
 

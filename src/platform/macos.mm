@@ -306,6 +306,7 @@ extern "C" bool MacSetMode(CGDirectDisplayID display, uint32_t width, uint32_t h
 #include <atomic>
 
 typedef void (*MacPrivacyModeExitCallback)(int32_t reason);
+typedef void (*MacPrivacyOverlayWindowsCallback)(const uint32_t *windowIds, size_t count);
 
 static const int32_t MAC_PRIVACY_EXIT_LOCAL_ESCAPE = 1;
 static const int32_t MAC_PRIVACY_EXIT_ERROR = 2;
@@ -330,6 +331,7 @@ static bool g_privacyModeActive = false;
 static std::atomic<bool> g_privacyModeActiveAtomic(false);
 static std::atomic<uint64_t> g_privacySessionGen(0);
 static MacPrivacyModeExitCallback g_privacyModeExitCallback = nullptr;
+static MacPrivacyOverlayWindowsCallback g_overlayWindowsCallback = nullptr;
 
 // Flag to deduplicate asynchronous shutdown requests (from local escape hotkey or fatal errors).
 static std::atomic<bool> g_privacyModeShutdownRequested(false);
@@ -339,6 +341,10 @@ static std::atomic<bool> g_screenRefreshScheduled(false);
 
 // Per-display fullscreen NSWindowSharingNone privacy overlay windows (owned/+1 retained under MRC).
 static std::map<CGDirectDisplayID, NSWindow*> g_overlayWindows;
+static std::vector<uint32_t> g_overlayWindowIds;
+static std::string g_overlayStyle("black");
+static std::string g_overlayImagePath;
+static std::string g_overlayCustomText;
 static id g_screenParamsObserver = nil;
 static dispatch_source_t g_levelWatchdogTimer = NULL;
 static int32_t g_overlayBaseLevel = 0;
@@ -353,13 +359,92 @@ static const uint64_t SCREEN_REFRESH_DEBOUNCE_MS = 150;
 static const uint64_t LEVEL_WATCHDOG_INTERVAL_MS = 1000;
 static const uint64_t LEVEL_WATCHDOG_LEEWAY_MS = 200;
 
-// Forward declaration - defined later in the file
+// Forward declarations - defined later in the file
 // Must be called on the main thread while holding g_privacyModeMutex
 static bool TurnOffPrivacyModeInternal();
+static void RefreshOverlayWindowsContentOnMainThread();
+
+static std::string NormalizeOverlayStyle(const char *style) {
+    if (style == nullptr || style[0] == '\0') {
+        return "black";
+    }
+    std::string value(style);
+    if (value == "image" || value == "text") {
+        return value;
+    }
+    return "black";
+}
+
+static void InvokeOverlayWindowsCallback(
+    MacPrivacyOverlayWindowsCallback callback,
+    const std::vector<uint32_t> &windowIds
+) {
+    if (callback != nullptr) {
+        callback(windowIds.empty() ? nullptr : windowIds.data(), windowIds.size());
+    }
+}
 
 extern "C" void MacSetPrivacyModeExitCallback(MacPrivacyModeExitCallback callback) {
     std::lock_guard<std::mutex> lock(g_privacyModeMutex);
     g_privacyModeExitCallback = callback;
+}
+
+extern "C" void MacSetPrivacyOverlayWindowsCallback(MacPrivacyOverlayWindowsCallback callback) {
+    std::lock_guard<std::mutex> lock(g_privacyModeMutex);
+    g_overlayWindowsCallback = callback;
+}
+
+// If outIds is null, returns the total count of active overlay window IDs.
+// Otherwise copies up to maxCount IDs into outIds and returns the number written.
+extern "C" size_t MacGetPrivacyOverlayWindowIds(uint32_t *outIds, size_t maxCount) {
+    std::lock_guard<std::mutex> lock(g_privacyModeMutex);
+    if (outIds == nullptr) {
+        return g_overlayWindowIds.size();
+    }
+    size_t toCopy = g_overlayWindowIds.size() < maxCount ? g_overlayWindowIds.size() : maxCount;
+    for (size_t i = 0; i < toCopy; ++i) {
+        outIds[i] = g_overlayWindowIds[i];
+    }
+    return toCopy;
+}
+
+extern "C" void MacConfigurePrivacyOverlay(
+    const char *style,
+    const char *imagePath,
+    const char *customText
+) {
+    std::string normalizedStyle = NormalizeOverlayStyle(style);
+    std::string newImagePath = (imagePath != nullptr) ? std::string(imagePath) : std::string();
+    std::string newCustomText = (customText != nullptr) ? std::string(customText) : std::string();
+
+    bool shouldRefresh = false;
+    uint64_t targetGen = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_privacyModeMutex);
+        bool changed = (g_overlayStyle != normalizedStyle) ||
+                       (g_overlayImagePath != newImagePath) ||
+                       (g_overlayCustomText != newCustomText);
+        g_overlayStyle = std::move(normalizedStyle);
+        g_overlayImagePath = std::move(newImagePath);
+        g_overlayCustomText = std::move(newCustomText);
+        if (g_privacyModeActive && changed) {
+            shouldRefresh = true;
+            targetGen = g_privacySessionGen.load(std::memory_order_acquire);
+        }
+    }
+
+    if (shouldRefresh) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            std::lock_guard<std::mutex> lock(g_privacyModeMutex);
+            if (!g_privacyModeActive ||
+                g_privacySessionGen.load(std::memory_order_acquire) != targetGen) {
+                return;
+            }
+            @autoreleasepool {
+                RefreshOverlayWindowsContentOnMainThread();
+            }
+        });
+    }
 }
 
 extern "C" bool MacIsPrivacyModeActive() {
@@ -381,6 +466,8 @@ static void RequestAsyncPrivacyModeExit(int32_t exitReason, const char* logReaso
 
     dispatch_async(dispatch_get_main_queue(), ^{
         MacPrivacyModeExitCallback callback = nullptr;
+        MacPrivacyOverlayWindowsCallback overlayCallback = nullptr;
+        std::vector<uint32_t> overlayIds;
         bool didTurnOff = false;
         {
             std::lock_guard<std::mutex> lock(g_privacyModeMutex);
@@ -390,10 +477,15 @@ static void RequestAsyncPrivacyModeExit(int32_t exitReason, const char* logReaso
                 TurnOffPrivacyModeInternal();
                 didTurnOff = true;
                 callback = g_privacyModeExitCallback;
+                overlayCallback = g_overlayWindowsCallback;
+                overlayIds = g_overlayWindowIds;
             }
             if (g_privacySessionGen.load(std::memory_order_acquire) == targetGen) {
                 g_privacyModeShutdownRequested.store(false, std::memory_order_release);
             }
+        }
+        if (didTurnOff) {
+            InvokeOverlayWindowsCallback(overlayCallback, overlayIds);
         }
         if (didTurnOff && callback != nullptr) {
             dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -448,10 +540,153 @@ static bool GetCFDictionaryDouble(CFDictionaryRef dict, CFStringRef key, double 
 }
 @end
 
+// Loads the configured custom overlay image once. Returns a +1 retained NSImage on success
+// (caller owns release under MRC), or nil if unavailable/invalid (logging a single warning).
+// Must be called while holding g_privacyModeMutex.
+static NSImage* LoadConfiguredOverlayImage() {
+    if (g_overlayStyle != "image") {
+        return nil;
+    }
+    if (g_overlayImagePath.empty()) {
+        NSLog(@"MacPrivacyOverlay: Image style selected with empty image path; falling back to pure black");
+        return nil;
+    }
+    NSString *path = [NSString stringWithUTF8String:g_overlayImagePath.c_str()];
+    if (path == nil || [path length] == 0) {
+        NSLog(@"MacPrivacyOverlay: Invalid UTF-8 overlay image path; falling back to pure black");
+        return nil;
+    }
+    BOOL isDir = NO;
+    if (![[NSFileManager defaultManager] fileExistsAtPath:path isDirectory:&isDir] || isDir) {
+        NSLog(@"MacPrivacyOverlay: Overlay image not found at '%@'; falling back to pure black", path);
+        return nil;
+    }
+    NSImage *image = [[NSImage alloc] initWithContentsOfFile:path];
+    if (image == nil || ![image isValid] ||
+        [image size].width <= 0.0 || [image size].height <= 0.0) {
+        NSLog(@"MacPrivacyOverlay: Failed to load valid overlay image at '%@'; falling back to pure black", path);
+        [image release];
+        return nil;
+    }
+    return image;
+}
+
+// Applies the currently configured overlay content (pure black, custom image, or custom text)
+// to an overlay window's contentView.
+// Must be called on the main thread while holding g_privacyModeMutex.
+static void ApplyPrivacyOverlayContent(NSWindow *window, NSImage *preloadedImage = nil) {
+    if (window == nil) {
+        return;
+    }
+    NSView *contentView = [window contentView];
+    if (contentView == nil) {
+        return;
+    }
+
+    NSArray<NSView *> *existingSubviews = [[contentView subviews] copy];
+    for (NSView *subview in existingSubviews) {
+        [subview removeFromSuperview];
+    }
+    [existingSubviews release];
+
+    [contentView setWantsLayer:YES];
+    if ([contentView layer] != nil) {
+        [[contentView layer] setBackgroundColor:[[NSColor blackColor] CGColor]];
+    }
+
+    if (g_overlayStyle == "image") {
+        if (preloadedImage == nil) {
+            return;
+        }
+        NSImageView *imageView = [[NSImageView alloc] initWithFrame:[contentView bounds]];
+        [imageView setImage:preloadedImage];
+        [imageView setImageScaling:NSImageScaleProportionallyUpOrDown];
+        [imageView setImageAlignment:NSImageAlignCenter];
+        [imageView setImageFrameStyle:NSImageFrameNone];
+        [imageView setEditable:NO];
+        [imageView setAnimates:NO];
+        [imageView setAutoresizingMask:(NSViewWidthSizable | NSViewHeightSizable)];
+        [contentView addSubview:imageView];
+        [imageView release];
+        return;
+    }
+
+    if (g_overlayStyle == "text") {
+        NSString *text = nil;
+        if (!g_overlayCustomText.empty()) {
+            text = [NSString stringWithUTF8String:g_overlayCustomText.c_str()];
+        }
+        if (text == nil ||
+            [[text stringByTrimmingCharactersInSet:
+                [NSCharacterSet whitespaceAndNewlineCharacterSet]] length] == 0) {
+            text = @"Remote control active\nPress Ctrl + Option + Cmd + P to exit privacy mode";
+        }
+
+        NSTextField *hintLabel = [[NSTextField alloc] initWithFrame:NSZeroRect];
+        [hintLabel setStringValue:text];
+        [hintLabel setBezeled:NO];
+        [hintLabel setDrawsBackground:NO];
+        [hintLabel setEditable:NO];
+        [hintLabel setSelectable:NO];
+        [hintLabel setAlignment:NSTextAlignmentCenter];
+        [hintLabel setTextColor:[NSColor colorWithCalibratedWhite:0.78 alpha:1.0]];
+        [hintLabel setFont:[NSFont systemFontOfSize:20.0 weight:NSFontWeightMedium]];
+        [hintLabel setLineBreakMode:NSLineBreakByWordWrapping];
+        [hintLabel setUsesSingleLineMode:NO];
+        [hintLabel setMaximumNumberOfLines:0];
+        [hintLabel setTranslatesAutoresizingMaskIntoConstraints:NO];
+        [contentView addSubview:hintLabel];
+        [NSLayoutConstraint activateConstraints:@[
+            [hintLabel.centerXAnchor constraintEqualToAnchor:contentView.centerXAnchor],
+            [hintLabel.centerYAnchor constraintEqualToAnchor:contentView.centerYAnchor],
+            [hintLabel.leadingAnchor constraintGreaterThanOrEqualToAnchor:contentView.leadingAnchor constant:48.0],
+            [hintLabel.trailingAnchor constraintLessThanOrEqualToAnchor:contentView.trailingAnchor constant:-48.0],
+        ]];
+        [hintLabel release];
+        return;
+    }
+
+    // Default ("black" or unknown): pure opaque black with no subviews.
+}
+
+// Must be called on the main thread while holding g_privacyModeMutex.
+static void RefreshOverlayWindowsContentOnMainThread() {
+    if (![NSThread isMainThread] || g_overlayWindows.empty()) {
+        return;
+    }
+    NSImage *loadedImage = (g_overlayStyle == "image") ? LoadConfiguredOverlayImage() : nil;
+    for (const auto &entry : g_overlayWindows) {
+        if (entry.second != nil) {
+            ApplyPrivacyOverlayContent(entry.second, loadedImage);
+            [entry.second displayIfNeeded];
+        }
+    }
+    [loadedImage release];
+}
+
+// Refreshes the thread-safe cache of positive CGWindowIDs for active overlays.
+// Must be called on the main thread while holding g_privacyModeMutex.
+static void RefreshOverlayWindowIdsCacheOnMainThread() {
+    g_overlayWindowIds.clear();
+    g_overlayWindowIds.reserve(g_overlayWindows.size());
+    for (const auto &entry : g_overlayWindows) {
+        if (entry.second != nil) {
+            NSInteger num = [entry.second windowNumber];
+            if (num > 0 && num <= (NSInteger)UINT32_MAX) {
+                g_overlayWindowIds.push_back((uint32_t)num);
+            }
+        }
+    }
+}
+
 // Creates a borderless fullscreen overlay window with NSWindowSharingNone so screen capture
 // continues seeing the real desktop while local screens show the blackout shield.
 // Returns a +1 retained NSWindow (caller owns release under MRC).
-static NSWindow* CreatePrivacyOverlayWindowForScreen(NSScreen *screen, int32_t level) {
+static NSWindow* CreatePrivacyOverlayWindowForScreen(
+    NSScreen *screen,
+    int32_t level,
+    NSImage *preloadedImage
+) {
     NSRect screenFrame = [screen frame];
     // initWithContentRect:...:screen: interprets contentRect relative to screen's origin.
     NSRect localContentRect = NSMakeRect(0, 0, screenFrame.size.width, screenFrame.size.height);
@@ -481,35 +716,7 @@ static NSWindow* CreatePrivacyOverlayWindowForScreen(NSScreen *screen, int32_t l
     [window setReleasedWhenClosed:NO];
     [window setAnimationBehavior:NSWindowAnimationBehaviorNone];
 
-    NSView *contentView = [window contentView];
-    if (contentView != nil) {
-        [contentView setWantsLayer:YES];
-        if ([contentView layer] != nil) {
-            [[contentView layer] setBackgroundColor:[[NSColor blackColor] CGColor]];
-        }
-
-        NSTextField *hintLabel = [[NSTextField alloc] initWithFrame:NSZeroRect];
-        [hintLabel setStringValue:@"Remote control active\nPress Ctrl + Option + Cmd + P to exit privacy mode"];
-        [hintLabel setBezeled:NO];
-        [hintLabel setDrawsBackground:NO];
-        [hintLabel setEditable:NO];
-        [hintLabel setSelectable:NO];
-        [hintLabel setAlignment:NSTextAlignmentCenter];
-        [hintLabel setTextColor:[NSColor colorWithCalibratedWhite:0.78 alpha:1.0]];
-        [hintLabel setFont:[NSFont systemFontOfSize:20.0 weight:NSFontWeightMedium]];
-        [hintLabel setLineBreakMode:NSLineBreakByWordWrapping];
-        [hintLabel setUsesSingleLineMode:NO];
-        [hintLabel setMaximumNumberOfLines:0];
-        [hintLabel setTranslatesAutoresizingMaskIntoConstraints:NO];
-        [contentView addSubview:hintLabel];
-        [NSLayoutConstraint activateConstraints:@[
-            [hintLabel.centerXAnchor constraintEqualToAnchor:contentView.centerXAnchor],
-            [hintLabel.centerYAnchor constraintEqualToAnchor:contentView.centerYAnchor],
-            [hintLabel.leadingAnchor constraintGreaterThanOrEqualToAnchor:contentView.leadingAnchor constant:48.0],
-            [hintLabel.trailingAnchor constraintLessThanOrEqualToAnchor:contentView.trailingAnchor constant:-48.0],
-        ]];
-        [hintLabel release];
-    }
+    ApplyPrivacyOverlayContent(window, preloadedImage);
 
     return window;
 }
@@ -532,6 +739,8 @@ static OverlaySyncResult SyncOverlayWindowsOnMainThread() {
         [NSApplication sharedApplication];
         NSArray<NSScreen *> *screens = [NSScreen screens];
         std::set<CGDirectDisplayID> activeDisplayIds;
+        NSImage *loadedImage = nil;
+        bool imageLoadAttempted = false;
 
         for (NSScreen *screen in screens) {
             CGDirectDisplayID displayId = GetScreenDisplayID(screen);
@@ -552,8 +761,18 @@ static OverlaySyncResult SyncOverlayWindowsOnMainThread() {
                 }
                 [existing orderFrontRegardless];
             } else {
-                NSWindow *window = CreatePrivacyOverlayWindowForScreen(screen, g_overlayWindowLevel);
+                if (!imageLoadAttempted && g_overlayStyle == "image") {
+                    loadedImage = LoadConfiguredOverlayImage();
+                    imageLoadAttempted = true;
+                }
+                NSWindow *window = CreatePrivacyOverlayWindowForScreen(
+                    screen,
+                    g_overlayWindowLevel,
+                    loadedImage
+                );
                 if (window == nil) {
+                    [loadedImage release];
+                    RefreshOverlayWindowIdsCacheOnMainThread();
                     NSLog(@"MacSetPrivacyMode: Failed to create overlay window for display %u", (unsigned)displayId);
                     return OVERLAY_SYNC_CREATE_FAILED;
                 }
@@ -561,6 +780,8 @@ static OverlaySyncResult SyncOverlayWindowsOnMainThread() {
                 [window orderFrontRegardless];
             }
         }
+
+        [loadedImage release];
 
         for (auto it = g_overlayWindows.begin(); it != g_overlayWindows.end(); ) {
             if (activeDisplayIds.find(it->first) == activeDisplayIds.end()) {
@@ -574,6 +795,7 @@ static OverlaySyncResult SyncOverlayWindowsOnMainThread() {
             }
         }
 
+        RefreshOverlayWindowIdsCacheOnMainThread();
         return g_overlayWindows.empty() ? OVERLAY_SYNC_NO_SCREENS : OVERLAY_SYNC_OK;
     }
 }
@@ -594,6 +816,7 @@ static void TeardownOverlayWindowsOnMainThread() {
             }
         }
         g_overlayWindows.clear();
+        g_overlayWindowIds.clear();
     }
 }
 
@@ -699,24 +922,40 @@ static void ScheduleOverlayScreenRefresh() {
         dispatch_time(DISPATCH_TIME_NOW, (int64_t)(SCREEN_REFRESH_DEBOUNCE_MS * NSEC_PER_MSEC)),
         dispatch_get_main_queue(),
         ^{
-            std::lock_guard<std::mutex> lock(g_privacyModeMutex);
-            if (g_privacySessionGen.load(std::memory_order_acquire) == targetGen) {
-                g_screenRefreshScheduled.store(false, std::memory_order_release);
+            MacPrivacyOverlayWindowsCallback overlayCallback = nullptr;
+            std::vector<uint32_t> overlayIds;
+            bool notifyOverlayWindows = false;
+            bool shouldRequestExit = false;
+            {
+                std::lock_guard<std::mutex> lock(g_privacyModeMutex);
+                if (g_privacySessionGen.load(std::memory_order_acquire) == targetGen) {
+                    g_screenRefreshScheduled.store(false, std::memory_order_release);
+                }
+                if (!g_privacyModeActive ||
+                    g_privacySessionGen.load(std::memory_order_acquire) != targetGen) {
+                    return;
+                }
+                std::vector<uint32_t> prevIds = g_overlayWindowIds;
+                OverlaySyncResult syncResult = SyncOverlayWindowsOnMainThread();
+                if (g_overlayWindowIds != prevIds) {
+                    overlayCallback = g_overlayWindowsCallback;
+                    overlayIds = g_overlayWindowIds;
+                    notifyOverlayWindows = true;
+                }
+                if (syncResult == OVERLAY_SYNC_CREATE_FAILED) {
+                    shouldRequestExit = true;
+                } else if (syncResult == OVERLAY_SYNC_OK) {
+                    ProtectOverlayWindowLevelOnMainThread();
+                }
             }
-            if (!g_privacyModeActive ||
-                g_privacySessionGen.load(std::memory_order_acquire) != targetGen) {
-                return;
+            if (notifyOverlayWindows) {
+                InvokeOverlayWindowsCallback(overlayCallback, overlayIds);
             }
-            OverlaySyncResult syncResult = SyncOverlayWindowsOnMainThread();
-            if (syncResult == OVERLAY_SYNC_CREATE_FAILED) {
+            if (shouldRequestExit) {
                 RequestAsyncPrivacyModeExit(
                     MAC_PRIVACY_EXIT_ERROR,
                     "Failed to create overlay window after display change"
                 );
-                return;
-            }
-            if (syncResult == OVERLAY_SYNC_OK) {
-                ProtectOverlayWindowLevelOnMainThread();
             }
         }
     );
@@ -1049,44 +1288,63 @@ extern "C" bool MacSetPrivacyMode(bool on) {
         });
         return result;
     }
-    std::lock_guard<std::mutex> lock(g_privacyModeMutex);
-    if (on) {
-        if (g_privacyModeActive) {
-            return true;
+    MacPrivacyOverlayWindowsCallback overlayCallback = nullptr;
+    std::vector<uint32_t> overlayIds;
+    bool notifyOverlayWindows = false;
+    bool result = false;
+    {
+        std::lock_guard<std::mutex> lock(g_privacyModeMutex);
+        if (on) {
+            if (g_privacyModeActive) {
+                return true;
+            }
+
+            // 1. Input blocking is mandatory: never display ignoresMouseEvents overlays without
+            // blocking ordinary local physical keyboard and mouse input via CGEventTap.
+            if (!SetupEventTapOnMainThread()) {
+                return false;
+            }
+
+            // 2. Create per-screen NSWindowSharingNone fullscreen overlay windows
+            g_overlayBaseLevel = CGWindowLevelForKey(kCGMaximumWindowLevelKey);
+            g_overlayWindowLevel = g_overlayBaseLevel;
+            if (SyncOverlayWindowsOnMainThread() != OVERLAY_SYNC_OK) {
+                NSLog(@"MacSetPrivacyMode: Failed to create privacy overlay windows for connected displays");
+                TeardownOverlayWindowsOnMainThread();
+                TeardownEventTapOnMainThread();
+                g_overlayBaseLevel = 0;
+                g_overlayWindowLevel = 0;
+                return false;
+            }
+
+            // 3. Bump session generation before starting observers/timers so they capture it
+            g_privacySessionGen.fetch_add(1, std::memory_order_acq_rel);
+            g_privacyModeShutdownRequested.store(false, std::memory_order_release);
+            g_screenRefreshScheduled.store(false, std::memory_order_release);
+            g_privacyModeActive = true;
+            g_privacyModeActiveAtomic.store(true, std::memory_order_release);
+
+            // 4. Register backup Carbon escape hotkey, screen/display observers, and level watchdog
+            SetupEscapeHotKeyOnMainThread();
+            SetupDisplayWatchersOnMainThread();
+            ProtectOverlayWindowLevelOnMainThread();
+
+            overlayCallback = g_overlayWindowsCallback;
+            overlayIds = g_overlayWindowIds;
+            notifyOverlayWindows = true;
+            result = true;
+        } else {
+            bool wasActive = g_privacyModeActive;
+            result = TurnOffPrivacyModeInternal();
+            if (wasActive) {
+                overlayCallback = g_overlayWindowsCallback;
+                overlayIds = g_overlayWindowIds;
+                notifyOverlayWindows = true;
+            }
         }
-
-        // 1. Input blocking is mandatory: never display ignoresMouseEvents overlays without
-        // blocking ordinary local physical keyboard and mouse input via CGEventTap.
-        if (!SetupEventTapOnMainThread()) {
-            return false;
-        }
-
-        // 2. Create per-screen NSWindowSharingNone fullscreen overlay windows
-        g_overlayBaseLevel = CGWindowLevelForKey(kCGMaximumWindowLevelKey);
-        g_overlayWindowLevel = g_overlayBaseLevel;
-        if (SyncOverlayWindowsOnMainThread() != OVERLAY_SYNC_OK) {
-            NSLog(@"MacSetPrivacyMode: Failed to create privacy overlay windows for connected displays");
-            TeardownOverlayWindowsOnMainThread();
-            TeardownEventTapOnMainThread();
-            g_overlayBaseLevel = 0;
-            g_overlayWindowLevel = 0;
-            return false;
-        }
-
-        // 3. Bump session generation before starting observers/timers so they capture it
-        g_privacySessionGen.fetch_add(1, std::memory_order_acq_rel);
-        g_privacyModeShutdownRequested.store(false, std::memory_order_release);
-        g_screenRefreshScheduled.store(false, std::memory_order_release);
-        g_privacyModeActive = true;
-        g_privacyModeActiveAtomic.store(true, std::memory_order_release);
-
-        // 4. Register backup Carbon escape hotkey, screen/display observers, and level watchdog
-        SetupEscapeHotKeyOnMainThread();
-        SetupDisplayWatchersOnMainThread();
-        ProtectOverlayWindowLevelOnMainThread();
-
-        return true;
-    } else {
-        return TurnOffPrivacyModeInternal();
     }
+    if (notifyOverlayWindows) {
+        InvokeOverlayWindowsCallback(overlayCallback, overlayIds);
+    }
+    return result;
 }
