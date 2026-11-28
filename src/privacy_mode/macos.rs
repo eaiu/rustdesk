@@ -7,7 +7,8 @@ use base::config::keys::{
 use hbb_common::{
     anyhow::anyhow, bail, config::Config, log, tokio::sync::mpsc::UnboundedSender, ResultType,
 };
-use std::{ffi::CString, os::raw::c_char, sync::Once};
+use scrap::quartz::{is_legacy_capture_active, is_sck_available, set_excluded_window_ids};
+use std::{ffi::CString, os::raw::c_char, panic::catch_unwind, ptr, slice, sync::Once};
 
 type MacPrivacyModeExitCallback = extern "C" fn(i32);
 pub type MacPrivacyOverlayWindowsCallback = extern "C" fn(*const u32, usize);
@@ -90,7 +91,7 @@ pub fn set_overlay_windows_callback(callback: Option<MacPrivacyOverlayWindowsCal
 }
 
 pub fn get_overlay_window_ids() -> Vec<u32> {
-    let count = unsafe { MacGetPrivacyOverlayWindowIds(std::ptr::null_mut(), 0) };
+    let count = unsafe { MacGetPrivacyOverlayWindowIds(ptr::null_mut(), 0) };
     if count == 0 {
         return Vec::new();
     }
@@ -98,6 +99,51 @@ pub fn get_overlay_window_ids() -> Vec<u32> {
     let written = unsafe { MacGetPrivacyOverlayWindowIds(ids.as_mut_ptr(), ids.len()) };
     ids.truncate(written);
     ids
+}
+
+fn check_sck_privacy_readiness(sck_available: bool, legacy_capture_active: bool) -> ResultType<()> {
+    if !sck_available {
+        log::error!(
+            "Refusing to enable macOS privacy mode: ScreenCaptureKit is unavailable (requires macOS 12.3+)"
+        );
+        bail!("Privacy mode on macOS requires ScreenCaptureKit (macOS 12.3 or later).");
+    }
+    if legacy_capture_active {
+        log::error!(
+            "Refusing to enable macOS privacy mode: legacy CGDisplayStream capture is active and cannot exclude the privacy overlay"
+        );
+        bail!("Privacy mode cannot be enabled while legacy screen capture is active.");
+    }
+    Ok(())
+}
+
+fn check_sck_ready_for_privacy() -> ResultType<()> {
+    check_sck_privacy_readiness(is_sck_available(), is_legacy_capture_active())
+}
+
+fn clear_sck_excluded_windows() {
+    set_excluded_window_ids(&[]);
+}
+
+fn forward_overlay_window_ids(
+    window_ids: *const u32,
+    count: usize,
+    set_excluded: impl FnOnce(&[u32]),
+) {
+    let ids = if window_ids.is_null() || count == 0 {
+        &[]
+    } else {
+        // SAFETY: `MacSetPrivacyOverlayWindowsCallback` invokes this synchronously
+        // with a valid `window_ids` buffer of length `count` (or null with 0).
+        unsafe { slice::from_raw_parts(window_ids, count) }
+    };
+    set_excluded(ids);
+}
+
+extern "C" fn on_native_overlay_windows_changed(window_ids: *const u32, count: usize) {
+    let _ = catch_unwind(|| {
+        forward_overlay_window_ids(window_ids, count, set_excluded_window_ids);
+    });
 }
 
 fn mac_set_privacy_mode(on: bool) -> bool {
@@ -144,10 +190,11 @@ fn notify_owner_connection(owner_id: i32, state: PrivacyModeState, impl_key: &st
     }
 }
 
-fn register_native_exit_callback() {
+fn register_native_callbacks() {
     static REGISTER_ONCE: Once = Once::new();
     REGISTER_ONCE.call_once(|| unsafe {
         MacSetPrivacyModeExitCallback(Some(on_native_privacy_mode_exit));
+        MacSetPrivacyOverlayWindowsCallback(Some(on_native_overlay_windows_changed));
     });
 }
 
@@ -184,6 +231,8 @@ pub struct PrivacyModeImpl {
     notify_owner: fn(i32, PrivacyModeState, &str),
     register_callback: fn(),
     configure_overlay: fn(),
+    check_capture_backend: fn() -> ResultType<()>,
+    clear_excluded_windows: fn(),
 }
 
 impl PrivacyModeImpl {
@@ -193,8 +242,10 @@ impl PrivacyModeImpl {
             conn_id: INVALID_PRIVACY_MODE_CONN_ID,
             set_native_privacy_mode: mac_set_privacy_mode,
             notify_owner: notify_owner_connection,
-            register_callback: register_native_exit_callback,
+            register_callback: register_native_callbacks,
             configure_overlay: configure_overlay_from_config,
+            check_capture_backend: check_sck_ready_for_privacy,
+            clear_excluded_windows: clear_sck_excluded_windows,
         }
     }
 
@@ -205,6 +256,8 @@ impl PrivacyModeImpl {
         notify_owner: fn(i32, PrivacyModeState, &str),
         register_callback: fn(),
         configure_overlay: fn(),
+        check_capture_backend: fn() -> ResultType<()>,
+        clear_excluded_windows: fn(),
     ) -> Self {
         Self {
             impl_key: impl_key.to_owned(),
@@ -213,6 +266,8 @@ impl PrivacyModeImpl {
             notify_owner,
             register_callback,
             configure_overlay,
+            check_capture_backend,
+            clear_excluded_windows,
         }
     }
 }
@@ -229,6 +284,7 @@ impl PrivacyMode for PrivacyModeImpl {
 
     fn clear(&mut self) {
         (self.set_native_privacy_mode)(false);
+        (self.clear_excluded_windows)();
         self.conn_id = INVALID_PRIVACY_MODE_CONN_ID;
     }
 
@@ -236,6 +292,7 @@ impl PrivacyMode for PrivacyModeImpl {
         if self.check_on_conn_id(conn_id)? {
             return Ok(true);
         }
+        (self.check_capture_backend)()?;
         (self.register_callback)();
         (self.configure_overlay)();
         if !(self.set_native_privacy_mode)(true) {
@@ -255,6 +312,7 @@ impl PrivacyMode for PrivacyModeImpl {
         if !(self.set_native_privacy_mode)(false) {
             return Err(anyhow!("Failed to turn off privacy mode"));
         }
+        (self.clear_excluded_windows)();
         self.conn_id = INVALID_PRIVACY_MODE_CONN_ID;
         if prev_conn_id != INVALID_PRIVACY_MODE_CONN_ID {
             if let Some(state) = state {
@@ -341,6 +399,23 @@ mod tests {
         TEST_CALL_ORDER.lock().unwrap().push("configure_overlay");
     }
 
+    fn fake_check_backend_ok() -> ResultType<()> {
+        TEST_CALL_ORDER.lock().unwrap().push("check_backend");
+        Ok(())
+    }
+
+    fn fake_check_backend_err() -> ResultType<()> {
+        TEST_CALL_ORDER.lock().unwrap().push("check_backend_err");
+        bail!("legacy capture active");
+    }
+
+    fn fake_clear_excluded_windows() {
+        TEST_CALL_ORDER
+            .lock()
+            .unwrap()
+            .push("clear_excluded_windows");
+    }
+
     extern "C" fn noop_overlay_windows_callback(_ids: *const u32, _count: usize) {}
 
     #[test]
@@ -357,6 +432,8 @@ mod tests {
             fake_notify_owner,
             noop_register,
             fake_configure_overlay,
+            fake_check_backend_ok,
+            fake_clear_excluded_windows,
         );
         assert!(mode.turn_on_privacy(42).unwrap());
         assert_eq!(mode.pre_conn_id(), 42);
@@ -445,6 +522,8 @@ mod tests {
             fake_notify_owner,
             noop_register,
             fake_configure_overlay,
+            fake_check_backend_ok,
+            fake_clear_excluded_windows,
         );
         assert!(mode.turn_on_privacy(11).unwrap());
 
@@ -496,6 +575,8 @@ mod tests {
             fake_notify_owner,
             noop_register,
             fake_configure_overlay,
+            fake_check_backend_ok,
+            fake_clear_excluded_windows,
         );
         assert!(mode.turn_on_privacy(5).unwrap());
 
@@ -564,18 +645,79 @@ mod tests {
             fake_notify_owner,
             noop_register,
             fake_configure_overlay,
+            fake_check_backend_ok,
+            fake_clear_excluded_windows,
         );
         assert!(mode.turn_on_privacy(77).unwrap());
         assert_eq!(
             *TEST_CALL_ORDER.lock().unwrap(),
-            vec!["configure_overlay", "native_on"]
+            vec!["check_backend", "configure_overlay", "native_on"]
         );
 
         // Same owner re-entry is idempotent and does not reconfigure or re-activate.
         assert!(mode.turn_on_privacy(77).unwrap());
         assert_eq!(
             *TEST_CALL_ORDER.lock().unwrap(),
-            vec!["configure_overlay", "native_on"]
+            vec!["check_backend", "configure_overlay", "native_on"]
+        );
+    }
+
+    #[test]
+    fn sck_readiness_blocks_unavailable_or_legacy_capture() {
+        assert!(check_sck_privacy_readiness(true, false).is_ok());
+        assert!(check_sck_privacy_readiness(false, false).is_err());
+        assert!(check_sck_privacy_readiness(true, true).is_err());
+        assert!(check_sck_privacy_readiness(false, true).is_err());
+
+        let _guard = TEST_LOCK.lock().unwrap();
+        TEST_NATIVE_ACTIVE.store(false, Ordering::SeqCst);
+        TEST_NATIVE_FAIL_OFF.store(false, Ordering::SeqCst);
+        TEST_CALL_ORDER.lock().unwrap().clear();
+
+        let mut mode = PrivacyModeImpl::with_hooks(
+            PRIVACY_MODE_IMPL,
+            fake_set_native,
+            fake_notify_owner,
+            noop_register,
+            fake_configure_overlay,
+            fake_check_backend_err,
+            fake_clear_excluded_windows,
+        );
+        assert!(mode.turn_on_privacy(88).is_err());
+        assert_eq!(mode.pre_conn_id(), INVALID_PRIVACY_MODE_CONN_ID);
+        assert_eq!(*TEST_CALL_ORDER.lock().unwrap(), vec!["check_backend_err"]);
+    }
+
+    #[test]
+    fn overlay_window_id_forwarding_and_teardown_clearing() {
+        let mut received = Vec::new();
+        forward_overlay_window_ids(ptr::null(), 0, |ids| received.push(ids.to_vec()));
+        let sample = [101u32, 202u32];
+        forward_overlay_window_ids(sample.as_ptr(), sample.len(), |ids| {
+            received.push(ids.to_vec())
+        });
+        assert_eq!(received, vec![vec![], vec![101, 202]]);
+
+        let _guard = TEST_LOCK.lock().unwrap();
+        TEST_NATIVE_ACTIVE.store(false, Ordering::SeqCst);
+        TEST_NATIVE_FAIL_OFF.store(false, Ordering::SeqCst);
+        TEST_CALL_ORDER.lock().unwrap().clear();
+
+        let mut mode = PrivacyModeImpl::with_hooks(
+            PRIVACY_MODE_IMPL,
+            fake_set_native,
+            fake_notify_owner,
+            noop_register,
+            fake_configure_overlay,
+            fake_check_backend_ok,
+            fake_clear_excluded_windows,
+        );
+        assert!(mode.turn_on_privacy(33).unwrap());
+        TEST_CALL_ORDER.lock().unwrap().clear();
+        mode.turn_off_privacy(33, None).unwrap();
+        assert_eq!(
+            *TEST_CALL_ORDER.lock().unwrap(),
+            vec!["native_off", "clear_excluded_windows"]
         );
     }
 

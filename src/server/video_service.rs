@@ -363,9 +363,26 @@ fn create_capturer(
             #[cfg(not(windows))]
             {
                 log::debug!("Create capturer from scrap");
-                return Ok(Box::new(
-                    Capturer::new(display).with_context(|| "Failed to create capturer")?,
-                ));
+                let capturer =
+                    Capturer::new(display).with_context(|| "Failed to create capturer")?;
+                #[cfg(target_os = "macos")]
+                if scrap::quartz::is_legacy_capture_active()
+                    && crate::privacy_mode::is_in_privacy_mode()
+                {
+                    log::error!(
+                        "ScreenCaptureKit fell back to legacy CGDisplayStream while privacy mode is active; turning off privacy mode to prevent streaming the overlay"
+                    );
+                    if let Some(Err(e)) = crate::privacy_mode::turn_off_privacy(
+                        INVALID_PRIVACY_MODE_CONN_ID,
+                        Some(crate::privacy_mode::PrivacyModeState::OffUnknown),
+                    ) {
+                        log::error!(
+                            "Failed to turn off privacy mode after legacy CGDisplayStream fallback: {}",
+                            e
+                        );
+                    }
+                }
+                return Ok(Box::new(capturer));
             }
         }
     };
