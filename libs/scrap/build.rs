@@ -226,6 +226,23 @@ fn ffmpeg() {
 }
 */
 
+fn build_sck_capturer() {
+    let file = "src/quartz/sck_capturer.mm";
+    println!("cargo:rerun-if-changed={}", file);
+    cc::Build::new()
+        .cpp(true)
+        .flag("-std=c++17")
+        .flag("-fobjc-arc")
+        .file(file)
+        .compile("sck_capturer");
+    println!("cargo:rustc-link-lib=framework=CoreMedia");
+    println!("cargo:rustc-link-lib=framework=CoreVideo");
+    println!("cargo:rustc-link-lib=framework=IOSurface");
+    println!("cargo:rustc-link-lib=framework=Foundation");
+    println!("cargo:rustc-link-lib=framework=CoreGraphics");
+    println!("cargo:rustc-link-arg=-Wl,-weak_framework,ScreenCaptureKit");
+}
+
 fn main() {
     // in this crate, these are also valid configurations
     println!("cargo:rustc-check-cfg=cfg(dxgi,quartz,x11)");
@@ -260,6 +277,9 @@ fn main() {
     } else if cfg!(target_os = "macos") {
         // Quartz is second because macOS is the (annoying) exception.
         println!("cargo:rustc-cfg=quartz");
+        if target_os == "macos" {
+            build_sck_capturer();
+        }
     } else if cfg!(unix) {
         // On UNIX we pray that X11 (with XCB) is available.
         println!("cargo:rustc-cfg=x11");

@@ -45,6 +45,10 @@ impl Capturer {
 
 impl crate::TraitCapturer for Capturer {
     fn frame<'a>(&'a mut self, _timeout_ms: std::time::Duration) -> io::Result<Frame<'a>> {
+        if let Some(err) = self.inner.stopped_error() {
+            return Err(io::Error::new(io::ErrorKind::Other, err));
+        }
+
         match self.frame.try_lock() {
             Ok(mut handle) => {
                 let mut frame = None;
