@@ -127,6 +127,12 @@ const String kOptionEnableTunnel = "enable-tunnel";
 const String kOptionEnableRemoteRestart = "enable-remote-restart";
 const String kOptionEnableBlockInput = "enable-block-input";
 const String kOptionEnablePrivacyMode = "enable-privacy-mode";
+const String kOptionMacPrivacyModeStyle = "mac-privacy-mode-style";
+const String kOptionMacPrivacyModeImagePath = "mac-privacy-mode-image-path";
+const String kOptionMacPrivacyModeText = "mac-privacy-mode-text";
+const String kMacPrivacyModeStyleBlack = "black";
+const String kMacPrivacyModeStyleImage = "image";
+const String kMacPrivacyModeStyleText = "text";
 const String kOptionEnablePermChangeInAcceptWindow =
     "enable-perm-change-in-accept-window";
 const String kOptionHideElevateButtonInAcceptWindow =

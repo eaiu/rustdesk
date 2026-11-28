@@ -298,5 +298,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("prevent-idle-system-sleep-tip", "Keep the system awake while the service is running so incoming connections can still reach this Mac after the display turns off."),
         ("keep-sessions-in-background-tip", "Shows a notification while connected. Video pauses while the app is hidden, and the session closes after an hour in the background."),
         ("session-keep-alive-paused-tip", "Video paused. Disconnects at {} unless you return."),
+        ("mac-privacy-overlay-text-tip", "Leave empty to use default hint text"),
+        ("mac-privacy-escape-shortcut-tip", "Press Ctrl + Option + Cmd + P locally to exit privacy mode."),
     ].iter().cloned().collect();
 }

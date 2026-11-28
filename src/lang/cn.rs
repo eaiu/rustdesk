@@ -840,5 +840,13 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("keep-sessions-in-background-tip", "连接时显示通知。应用切至后台时暂停视频，并在后台运行一小时后关闭会话。"),
         ("Remote session open", "远程会话已打开"),
         ("session-keep-alive-paused-tip", "视频已暂停。如未返回，将于 {} 断开连接。"),
+        ("Privacy screen style", "隐私遮罩样式"),
+        ("Pure black", "纯黑"),
+        ("Custom image", "自定义图片"),
+        ("Custom text", "自定义文本"),
+        ("Choose image", "选择图片"),
+        ("No image selected", "未选择图片"),
+        ("mac-privacy-overlay-text-tip", "留空则使用默认提示文本"),
+        ("mac-privacy-escape-shortcut-tip", "在本地按 Ctrl + Option + Cmd + P 可退出隐私模式。"),
     ].iter().cloned().collect();
 }

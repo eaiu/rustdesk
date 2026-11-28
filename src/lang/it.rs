@@ -840,5 +840,13 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("keep-sessions-in-background-tip", ""),
         ("Remote session open", ""),
         ("session-keep-alive-paused-tip", ""),
+        ("Privacy screen style", ""),
+        ("Pure black", ""),
+        ("Custom image", ""),
+        ("Custom text", ""),
+        ("Choose image", ""),
+        ("No image selected", ""),
+        ("mac-privacy-overlay-text-tip", ""),
+        ("mac-privacy-escape-shortcut-tip", ""),
    ].iter().cloned().collect();
 }

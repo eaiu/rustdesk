@@ -1,23 +1,104 @@
 use super::{PrivacyMode, PrivacyModeState, INVALID_PRIVACY_MODE_CONN_ID};
 use crate::{ipc::Data, server::AUTHED_CONNS};
-use hbb_common::{
-    anyhow::anyhow, bail, log, tokio::sync::mpsc::UnboundedSender, ResultType,
+use base::config::keys::{
+    OPTION_MAC_PRIVACY_MODE_IMAGE_PATH, OPTION_MAC_PRIVACY_MODE_STYLE,
+    OPTION_MAC_PRIVACY_MODE_TEXT,
 };
-use std::sync::Once;
+use hbb_common::{
+    anyhow::anyhow, bail, config::Config, log, tokio::sync::mpsc::UnboundedSender, ResultType,
+};
+use std::{ffi::CString, os::raw::c_char, sync::Once};
 
 type MacPrivacyModeExitCallback = extern "C" fn(i32);
+pub type MacPrivacyOverlayWindowsCallback = extern "C" fn(*const u32, usize);
 
 const MAC_PRIVACY_EXIT_LOCAL_ESCAPE: i32 = 1;
 const MAC_PRIVACY_EXIT_ERROR: i32 = 2;
+
+pub const PRIVACY_OVERLAY_STYLE_BLACK: &str = "black";
+pub const PRIVACY_OVERLAY_STYLE_IMAGE: &str = "image";
+pub const PRIVACY_OVERLAY_STYLE_TEXT: &str = "text";
 
 #[link(name = "Carbon", kind = "framework")]
 extern "C" {
     fn MacSetPrivacyMode(on: bool) -> bool;
     fn MacSetPrivacyModeExitCallback(callback: Option<MacPrivacyModeExitCallback>);
     fn MacIsPrivacyModeActive() -> bool;
+    fn MacConfigurePrivacyOverlay(
+        style: *const c_char,
+        image_path: *const c_char,
+        custom_text: *const c_char,
+    );
+    fn MacSetPrivacyOverlayWindowsCallback(callback: Option<MacPrivacyOverlayWindowsCallback>);
+    fn MacGetPrivacyOverlayWindowIds(out_ids: *mut u32, max_count: usize) -> usize;
 }
 
 pub const PRIVACY_MODE_IMPL: &str = "privacy_mode_impl_macos";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrivacyOverlayConfig {
+    pub style: String,
+    pub image_path: String,
+    pub custom_text: String,
+}
+
+pub fn normalize_overlay_style(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        PRIVACY_OVERLAY_STYLE_IMAGE => PRIVACY_OVERLAY_STYLE_IMAGE,
+        PRIVACY_OVERLAY_STYLE_TEXT => PRIVACY_OVERLAY_STYLE_TEXT,
+        _ => PRIVACY_OVERLAY_STYLE_BLACK,
+    }
+}
+
+fn overlay_config_from_reader(get_opt: impl Fn(&str) -> String) -> PrivacyOverlayConfig {
+    PrivacyOverlayConfig {
+        style: normalize_overlay_style(&get_opt(OPTION_MAC_PRIVACY_MODE_STYLE)).to_owned(),
+        image_path: get_opt(OPTION_MAC_PRIVACY_MODE_IMAGE_PATH).trim().to_owned(),
+        custom_text: get_opt(OPTION_MAC_PRIVACY_MODE_TEXT),
+    }
+}
+
+pub fn read_overlay_config() -> PrivacyOverlayConfig {
+    overlay_config_from_reader(Config::get_option)
+}
+
+fn to_c_string_sanitized(value: &str) -> CString {
+    match CString::new(value) {
+        Ok(cstr) => cstr,
+        Err(_) => CString::new(value.replace('\0', "")).unwrap_or_default(),
+    }
+}
+
+pub fn configure_privacy_overlay(config: &PrivacyOverlayConfig) {
+    let style = to_c_string_sanitized(normalize_overlay_style(&config.style));
+    let image_path = to_c_string_sanitized(&config.image_path);
+    let custom_text = to_c_string_sanitized(&config.custom_text);
+    unsafe {
+        MacConfigurePrivacyOverlay(style.as_ptr(), image_path.as_ptr(), custom_text.as_ptr());
+    }
+}
+
+pub fn configure_overlay_from_config() {
+    let config = read_overlay_config();
+    configure_privacy_overlay(&config);
+}
+
+pub fn set_overlay_windows_callback(callback: Option<MacPrivacyOverlayWindowsCallback>) {
+    unsafe {
+        MacSetPrivacyOverlayWindowsCallback(callback);
+    }
+}
+
+pub fn get_overlay_window_ids() -> Vec<u32> {
+    let count = unsafe { MacGetPrivacyOverlayWindowIds(std::ptr::null_mut(), 0) };
+    if count == 0 {
+        return Vec::new();
+    }
+    let mut ids = vec![0u32; count];
+    let written = unsafe { MacGetPrivacyOverlayWindowIds(ids.as_mut_ptr(), ids.len()) };
+    ids.truncate(written);
+    ids
+}
 
 fn mac_set_privacy_mode(on: bool) -> bool {
     unsafe { MacSetPrivacyMode(on) }
@@ -102,6 +183,7 @@ pub struct PrivacyModeImpl {
     set_native_privacy_mode: fn(bool) -> bool,
     notify_owner: fn(i32, PrivacyModeState, &str),
     register_callback: fn(),
+    configure_overlay: fn(),
 }
 
 impl PrivacyModeImpl {
@@ -112,6 +194,7 @@ impl PrivacyModeImpl {
             set_native_privacy_mode: mac_set_privacy_mode,
             notify_owner: notify_owner_connection,
             register_callback: register_native_exit_callback,
+            configure_overlay: configure_overlay_from_config,
         }
     }
 
@@ -121,6 +204,7 @@ impl PrivacyModeImpl {
         set_native_privacy_mode: fn(bool) -> bool,
         notify_owner: fn(i32, PrivacyModeState, &str),
         register_callback: fn(),
+        configure_overlay: fn(),
     ) -> Self {
         Self {
             impl_key: impl_key.to_owned(),
@@ -128,6 +212,7 @@ impl PrivacyModeImpl {
             set_native_privacy_mode,
             notify_owner,
             register_callback,
+            configure_overlay,
         }
     }
 }
@@ -152,6 +237,7 @@ impl PrivacyMode for PrivacyModeImpl {
             return Ok(true);
         }
         (self.register_callback)();
+        (self.configure_overlay)();
         if !(self.set_native_privacy_mode)(true) {
             return Err(anyhow!("Failed to turn on privacy mode"));
         }
@@ -227,9 +313,14 @@ mod tests {
     static TEST_NATIVE_ACTIVE: AtomicBool = AtomicBool::new(false);
     static TEST_NATIVE_FAIL_OFF: AtomicBool = AtomicBool::new(false);
     static TEST_NOTIFICATIONS: Mutex<Vec<(i32, PrivacyModeState, String)>> = Mutex::new(Vec::new());
+    static TEST_CALL_ORDER: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
     static TEST_LOCK: Mutex<()> = Mutex::new(());
 
     fn fake_set_native(on: bool) -> bool {
+        TEST_CALL_ORDER
+            .lock()
+            .unwrap()
+            .push(if on { "native_on" } else { "native_off" });
         if !on && TEST_NATIVE_FAIL_OFF.load(Ordering::SeqCst) {
             return false;
         }
@@ -246,18 +337,26 @@ mod tests {
 
     fn noop_register() {}
 
+    fn fake_configure_overlay() {
+        TEST_CALL_ORDER.lock().unwrap().push("configure_overlay");
+    }
+
+    extern "C" fn noop_overlay_windows_callback(_ids: *const u32, _count: usize) {}
+
     #[test]
     fn local_escape_clears_owner_and_notifies_peer() {
         let _guard = TEST_LOCK.lock().unwrap();
         TEST_NATIVE_ACTIVE.store(false, Ordering::SeqCst);
         TEST_NATIVE_FAIL_OFF.store(false, Ordering::SeqCst);
         TEST_NOTIFICATIONS.lock().unwrap().clear();
+        TEST_CALL_ORDER.lock().unwrap().clear();
 
         let mut mode = PrivacyModeImpl::with_hooks(
             PRIVACY_MODE_IMPL,
             fake_set_native,
             fake_notify_owner,
             noop_register,
+            fake_configure_overlay,
         );
         assert!(mode.turn_on_privacy(42).unwrap());
         assert_eq!(mode.pre_conn_id(), 42);
@@ -338,12 +437,14 @@ mod tests {
         TEST_NATIVE_ACTIVE.store(false, Ordering::SeqCst);
         TEST_NATIVE_FAIL_OFF.store(false, Ordering::SeqCst);
         TEST_NOTIFICATIONS.lock().unwrap().clear();
+        TEST_CALL_ORDER.lock().unwrap().clear();
 
         let mut mode = PrivacyModeImpl::with_hooks(
             PRIVACY_MODE_IMPL,
             fake_set_native,
             fake_notify_owner,
             noop_register,
+            fake_configure_overlay,
         );
         assert!(mode.turn_on_privacy(11).unwrap());
 
@@ -387,12 +488,14 @@ mod tests {
         TEST_NATIVE_ACTIVE.store(false, Ordering::SeqCst);
         TEST_NATIVE_FAIL_OFF.store(false, Ordering::SeqCst);
         TEST_NOTIFICATIONS.lock().unwrap().clear();
+        TEST_CALL_ORDER.lock().unwrap().clear();
 
         let mut mode = PrivacyModeImpl::with_hooks(
             PRIVACY_MODE_IMPL,
             fake_set_native,
             fake_notify_owner,
             noop_register,
+            fake_configure_overlay,
         );
         assert!(mode.turn_on_privacy(5).unwrap());
 
@@ -409,8 +512,91 @@ mod tests {
     }
 
     #[test]
-    fn inactive_native_turn_off_returns_without_main_queue() {
+    fn overlay_style_normalization_and_option_parsing() {
+        assert_eq!(normalize_overlay_style(""), PRIVACY_OVERLAY_STYLE_BLACK);
+        assert_eq!(normalize_overlay_style("black"), PRIVACY_OVERLAY_STYLE_BLACK);
+        assert_eq!(normalize_overlay_style("  BLACK "), PRIVACY_OVERLAY_STYLE_BLACK);
+        assert_eq!(normalize_overlay_style("image"), PRIVACY_OVERLAY_STYLE_IMAGE);
+        assert_eq!(normalize_overlay_style(" Image "), PRIVACY_OVERLAY_STYLE_IMAGE);
+        assert_eq!(normalize_overlay_style("text"), PRIVACY_OVERLAY_STYLE_TEXT);
+        assert_eq!(normalize_overlay_style("TEXT"), PRIVACY_OVERLAY_STYLE_TEXT);
+        assert_eq!(normalize_overlay_style("unknown"), PRIVACY_OVERLAY_STYLE_BLACK);
+
+        let default_cfg = overlay_config_from_reader(|_| String::new());
+        assert_eq!(
+            default_cfg,
+            PrivacyOverlayConfig {
+                style: PRIVACY_OVERLAY_STYLE_BLACK.to_owned(),
+                image_path: String::new(),
+                custom_text: String::new(),
+            }
+        );
+
+        let custom_cfg = overlay_config_from_reader(|key| match key {
+            OPTION_MAC_PRIVACY_MODE_STYLE => " IMAGE ".to_owned(),
+            OPTION_MAC_PRIVACY_MODE_IMAGE_PATH => "  /tmp/overlay.png  ".to_owned(),
+            OPTION_MAC_PRIVACY_MODE_TEXT => "Line 1\nLine 2".to_owned(),
+            _ => String::new(),
+        });
+        assert_eq!(
+            custom_cfg,
+            PrivacyOverlayConfig {
+                style: PRIVACY_OVERLAY_STYLE_IMAGE.to_owned(),
+                image_path: "/tmp/overlay.png".to_owned(),
+                custom_text: "Line 1\nLine 2".to_owned(),
+            }
+        );
+
+        assert_eq!(to_c_string_sanitized("a\0b").to_str().unwrap(), "ab");
+    }
+
+    #[test]
+    fn turn_on_configures_overlay_before_native_activation() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        TEST_NATIVE_ACTIVE.store(false, Ordering::SeqCst);
+        TEST_NATIVE_FAIL_OFF.store(false, Ordering::SeqCst);
+        TEST_NOTIFICATIONS.lock().unwrap().clear();
+        TEST_CALL_ORDER.lock().unwrap().clear();
+
+        let mut mode = PrivacyModeImpl::with_hooks(
+            PRIVACY_MODE_IMPL,
+            fake_set_native,
+            fake_notify_owner,
+            noop_register,
+            fake_configure_overlay,
+        );
+        assert!(mode.turn_on_privacy(77).unwrap());
+        assert_eq!(
+            *TEST_CALL_ORDER.lock().unwrap(),
+            vec!["configure_overlay", "native_on"]
+        );
+
+        // Same owner re-entry is idempotent and does not reconfigure or re-activate.
+        assert!(mode.turn_on_privacy(77).unwrap());
+        assert_eq!(
+            *TEST_CALL_ORDER.lock().unwrap(),
+            vec!["configure_overlay", "native_on"]
+        );
+    }
+
+    #[test]
+    fn inactive_native_turn_off_and_overlay_ffi_work_without_main_queue() {
+        let _guard = TEST_LOCK.lock().unwrap();
         assert!(!unsafe { MacIsPrivacyModeActive() });
         assert!(unsafe { MacSetPrivacyMode(false) });
+
+        set_overlay_windows_callback(Some(noop_overlay_windows_callback));
+        configure_privacy_overlay(&PrivacyOverlayConfig {
+            style: PRIVACY_OVERLAY_STYLE_TEXT.to_owned(),
+            image_path: String::new(),
+            custom_text: "Custom test text".to_owned(),
+        });
+        configure_privacy_overlay(&PrivacyOverlayConfig {
+            style: PRIVACY_OVERLAY_STYLE_BLACK.to_owned(),
+            image_path: String::new(),
+            custom_text: String::new(),
+        });
+        assert!(get_overlay_window_ids().is_empty());
+        set_overlay_windows_callback(None);
     }
 }
