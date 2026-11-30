@@ -848,5 +848,9 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("No image selected", ""),
         ("mac-privacy-overlay-text-tip", ""),
         ("mac-privacy-escape-shortcut-tip", ""),
+        ("Rotate screen", ""),
+        ("Portrait", ""),
+        ("Landscape (left)", ""),
+        ("Landscape (right)", ""),
    ].iter().cloned().collect();
 }

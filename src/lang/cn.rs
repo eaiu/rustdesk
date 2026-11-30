@@ -848,5 +848,9 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("No image selected", "未选择图片"),
         ("mac-privacy-overlay-text-tip", "留空则使用默认提示文本"),
         ("mac-privacy-escape-shortcut-tip", "在本地按 Ctrl + Option + Cmd + P 可退出隐私模式。"),
+        ("Rotate screen", "旋转屏幕"),
+        ("Portrait", "竖屏"),
+        ("Landscape (left)", "横屏（左）"),
+        ("Landscape (right)", "横屏（右）"),
     ].iter().cloned().collect();
 }
