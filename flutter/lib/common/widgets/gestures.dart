@@ -18,28 +18,159 @@ enum TwoFingerGestureIntent {
 
 class TwoFingerGestureIntentResolver {
   static const double kZoomScaleThreshold = 0.08;
+  static const double kZoomSpanThreshold = 10.0;
+  static const double kScrollTouchSlop = 8.0;
   static const double kScrollDistanceThreshold = 12.0;
+  static const double kAnchoredFingerThreshold = 4.0;
+  static const double kScrollSpanRatioLimit = 0.75;
 
   TwoFingerGestureIntent _intent = TwoFingerGestureIntent.undecided;
   Offset _accumulatedDelta = Offset.zero;
   double _scrollIntegral = 0;
 
+  bool _hasPointers = false;
+  Offset _start0 = Offset.zero;
+  Offset _start1 = Offset.zero;
+  Offset _prev0 = Offset.zero;
+  Offset _prev1 = Offset.zero;
+  double _startSpan = 0;
+  double _lastSpan = 0;
+  double _lastFallbackScale = 1.0;
+  double _diffScale = 1.0;
+  Offset? _zoomFocus;
+
   TwoFingerGestureIntent get intent => _intent;
+  double get diffScale => _diffScale;
+  Offset? get zoomFocus => _zoomFocus;
 
   void reset() {
     _intent = TwoFingerGestureIntent.undecided;
     _accumulatedDelta = Offset.zero;
     _scrollIntegral = 0;
+    _hasPointers = false;
+    _start0 = Offset.zero;
+    _start1 = Offset.zero;
+    _prev0 = Offset.zero;
+    _prev1 = Offset.zero;
+    _startSpan = 0;
+    _lastSpan = 0;
+    _lastFallbackScale = 1.0;
+    _diffScale = 1.0;
+    _zoomFocus = null;
+  }
+
+  void start(Offset pointer0, Offset pointer1) {
+    _hasPointers = true;
+    _start0 = pointer0;
+    _start1 = pointer1;
+    _prev0 = pointer0;
+    _prev1 = pointer1;
+    _startSpan = (pointer1 - pointer0).distance;
+    _lastSpan = _startSpan;
+    _diffScale = 1.0;
+    _zoomFocus = null;
   }
 
   int update({
     required double scale,
     required Offset focalPointDelta,
+    Offset? pointer0,
+    Offset? pointer1,
   }) {
+    _diffScale = 1.0;
+    if (pointer0 != null && pointer1 != null) {
+      return _updateWithPointers(pointer0, pointer1);
+    }
+    return _updateFallback(scale, focalPointDelta);
+  }
+
+  int _updateWithPointers(Offset cur0, Offset cur1) {
+    if (!_hasPointers) {
+      start(cur0, cur1);
+      return 0;
+    }
+
+    final double curSpan = (cur1 - cur0).distance;
+    if (_intent == TwoFingerGestureIntent.undecided) {
+      final Offset v0 = cur0 - _start0;
+      final Offset v1 = cur1 - _start1;
+      final double dot = v0.dx * v1.dx + v0.dy * v1.dy;
+      final double deltaSpan = (curSpan - _startSpan).abs();
+      final double minDist =
+          v0.distance < v1.distance ? v0.distance : v1.distance;
+      final double parallelTravel = ((v0 + v1) / 2).distance;
+
+      final bool spanChanged = deltaSpan >= kZoomSpanThreshold ||
+          (deltaSpan >= kScrollTouchSlop &&
+              _startSpan > 0 &&
+              (curSpan / _startSpan - 1.0).abs() >= kZoomScaleThreshold);
+      final bool asymmetricPinch = minDist < kAnchoredFingerThreshold &&
+          deltaSpan >= kZoomSpanThreshold;
+      if (spanChanged &&
+          (dot <= 0 || deltaSpan >= parallelTravel || asymmetricPinch)) {
+        _intent = TwoFingerGestureIntent.zoom;
+        _lastSpan = curSpan;
+        _diffScale = 1.0;
+        _zoomFocus = (cur0 + cur1) / 2;
+        _prev0 = cur0;
+        _prev1 = cur1;
+        return 0;
+      }
+
+      final double absDy0 = v0.dy.abs();
+      final double absDy1 = v1.dy.abs();
+      final double minAbsDy = absDy0 < absDy1 ? absDy0 : absDy1;
+      final double avgParallelTravel = (absDy0 + absDy1) / 2;
+      if (v0.dy * v1.dy > 0 &&
+          dot > 0 &&
+          (v0.dy + v1.dy).abs() >= (v0.dx + v1.dx).abs() &&
+          minAbsDy >= kScrollTouchSlop &&
+          deltaSpan < kScrollSpanRatioLimit * avgParallelTravel) {
+        _intent = TwoFingerGestureIntent.scroll;
+        _prev0 = cur0;
+        _prev1 = cur1;
+        return _consumeScroll((v0.dy + v1.dy) / 2);
+      }
+      return 0;
+    }
+
+    if (_intent == TwoFingerGestureIntent.scroll) {
+      final Offset d0 = cur0 - _prev0;
+      final Offset d1 = cur1 - _prev1;
+      if (d0 == Offset.zero || d1 == Offset.zero) {
+        return 0;
+      }
+      final double dot = d0.dx * d1.dx + d0.dy * d1.dy;
+      _prev0 = cur0;
+      _prev1 = cur1;
+      if (d0.dy * d1.dy < 0 || dot <= 0) {
+        return 0;
+      }
+      return _consumeScroll((d0.dy + d1.dy) / 2);
+    }
+
+    if (_intent == TwoFingerGestureIntent.zoom) {
+      if (_lastSpan > 0 && curSpan > 0) {
+        _diffScale = curSpan / _lastSpan;
+        _lastSpan = curSpan;
+      } else if (curSpan > 0) {
+        _lastSpan = curSpan;
+      }
+      _zoomFocus = (cur0 + cur1) / 2;
+      _prev0 = cur0;
+      _prev1 = cur1;
+      return 0;
+    }
+
+    return 0;
+  }
+
+  int _updateFallback(double scale, Offset focalPointDelta) {
     if (_intent == TwoFingerGestureIntent.undecided) {
       _accumulatedDelta += focalPointDelta;
       if ((scale - 1.0).abs() >= kZoomScaleThreshold) {
         _intent = TwoFingerGestureIntent.zoom;
+        _lastFallbackScale = scale > 0 ? scale : 1.0;
         return 0;
       }
       if (_accumulatedDelta.dy.abs() >= kScrollDistanceThreshold &&
@@ -51,6 +182,12 @@ class TwoFingerGestureIntentResolver {
     }
     if (_intent == TwoFingerGestureIntent.scroll) {
       return _consumeScroll(focalPointDelta.dy);
+    }
+    if (_intent == TwoFingerGestureIntent.zoom) {
+      if (_lastFallbackScale > 0 && scale > 0) {
+        _diffScale = scale / _lastFallbackScale;
+        _lastFallbackScale = scale;
+      }
     }
     return 0;
   }
@@ -89,6 +226,7 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
   GestureScaleStartCallback? onTwoFingerScaleStart;
   GestureScaleUpdateCallback? onTwoFingerScaleUpdate;
   GestureScaleEndCallback? onTwoFingerScaleEnd;
+  VoidCallback? onTwoFingerScaleCancel;
 
   // threeFingerVerticalDrag
   GestureDragStartCallback? onThreeFingerVerticalDragStart;
@@ -99,6 +237,73 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
   bool _ended = false;
   Timer? _debounceTimer;
   Timer? _resetTimer;
+  final Map<int, Offset> _activePointers = <int, Offset>{};
+  (int, int)? _trackedTwoFingerIds;
+  (Offset, Offset)? _initialTwoFingerPositions;
+
+  (Offset, Offset)? get currentTwoFingerPositions {
+    if (_activePointers.length != 2) {
+      return null;
+    }
+    final ids = _activePointers.keys.toList()..sort();
+    return (_activePointers[ids[0]]!, _activePointers[ids[1]]!);
+  }
+
+  (Offset, Offset)? get initialTwoFingerPositions => _initialTwoFingerPositions;
+
+  void _syncTwoFingerTracking() {
+    if (_activePointers.length == 2) {
+      final ids = _activePointers.keys.toList()..sort();
+      final pair = (ids[0], ids[1]);
+      if (_trackedTwoFingerIds != pair) {
+        _trackedTwoFingerIds = pair;
+        _initialTwoFingerPositions = (
+          _activePointers[pair.$1]!,
+          _activePointers[pair.$2]!,
+        );
+      }
+    } else {
+      _trackedTwoFingerIds = null;
+      _initialTwoFingerPositions = null;
+    }
+  }
+
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    _activePointers[event.pointer] = event.localPosition;
+    _syncTwoFingerTracking();
+    super.addAllowedPointer(event);
+  }
+
+  @override
+  void handleEvent(PointerEvent event) {
+    if (event is PointerDownEvent || event is PointerMoveEvent) {
+      _activePointers[event.pointer] = event.localPosition;
+      _syncTwoFingerTracking();
+    } else if (event is PointerUpEvent || event is PointerCancelEvent) {
+      _activePointers.remove(event.pointer);
+      _syncTwoFingerTracking();
+    }
+    super.handleEvent(event);
+  }
+
+  @override
+  void didStopTrackingLastPointer(int pointer) {
+    _activePointers.clear();
+    _trackedTwoFingerIds = null;
+    _initialTwoFingerPositions = null;
+    super.didStopTrackingLastPointer(pointer);
+  }
+
+  @override
+  void dispose() {
+    _debounceTimer?.cancel();
+    _resetTimer?.cancel();
+    _activePointers.clear();
+    _trackedTwoFingerIds = null;
+    _initialTwoFingerPositions = null;
+    super.dispose();
+  }
 
   void _init() {
     debugPrint("CustomTouchGestureRecognizer init");
@@ -114,6 +319,9 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
       } else if (d.pointerCount == 3 &&
           (_currentState != GestureState.threeFingerVerticalDrag || _ended)) {
         _resetTimer?.cancel();
+        if (_currentState == GestureState.oneFingerPan && !_ended) {
+          onOneFingerPanCancel?.call();
+        }
         _currentState = GestureState.threeFingerVerticalDrag;
         _ended = false;
         if (onThreeFingerVerticalDragStart != null) {
@@ -154,9 +362,16 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
       // end
       switch (_currentState) {
         case GestureState.oneFingerPan:
-          debugPrint("OneFingerState.pan onEnd");
-          if (onOneFingerPanEnd != null) {
-            onOneFingerPanEnd!(_getDragEndDetails(d));
+          if (d.pointerCount >= 2) {
+            debugPrint("OneFingerState.pan onCancel");
+            if (onOneFingerPanCancel != null) {
+              onOneFingerPanCancel!();
+            }
+          } else {
+            debugPrint("OneFingerState.pan onEnd");
+            if (onOneFingerPanEnd != null) {
+              onOneFingerPanEnd!(_getDragEndDetails(d));
+            }
           }
           break;
         case GestureState.twoFingerScale:
@@ -216,8 +431,14 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
   }
 
   void onTwoFingerStartDebounce(ScaleUpdateDetails d) {
-    start(ScaleUpdateDetails d) {
+    start(ScaleUpdateDetails d, {bool resetInitialPointers = false}) {
       _resetTimer?.cancel();
+      if (_currentState == GestureState.oneFingerPan && !_ended) {
+        onOneFingerPanCancel?.call();
+      }
+      if (resetInitialPointers && _activePointers.length == 2) {
+        _initialTwoFingerPositions = currentTwoFingerPositions;
+      }
       _currentState = GestureState.twoFingerScale;
       _ended = false;
       if (onTwoFingerScaleStart != null) {
@@ -228,7 +449,7 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
 
     if (_currentState == GestureState.threeFingerVerticalDrag) {
       _debounceTimer = Timer(Duration(milliseconds: 200), () {
-        start(d);
+        start(d, resetInitialPointers: true);
         debugPrint("debounce start twoFingerScale");
       });
     } else {
@@ -248,21 +469,28 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
 
   @override
   void rejectGesture(int pointer) {
+    _activePointers.remove(pointer);
+    _syncTwoFingerTracking();
     super.rejectGesture(pointer);
-    switch (_currentState) {
-      case GestureState.oneFingerPan:
-        if (onOneFingerPanCancel != null) {
-          onOneFingerPanCancel!();
-        }
-        break;
-      case GestureState.twoFingerScale:
-        // Reset scale state if needed, currently self-contained
-        break;
-      case GestureState.threeFingerVerticalDrag:
-        // Reset drag state if needed, currently self-contained
-        break;
-      default:
-        break;
+    if (_currentState != GestureState.none && !_ended) {
+      switch (_currentState) {
+        case GestureState.oneFingerPan:
+          if (onOneFingerPanCancel != null) {
+            onOneFingerPanCancel!();
+          }
+          break;
+        case GestureState.twoFingerScale:
+          if (onTwoFingerScaleCancel != null) {
+            onTwoFingerScaleCancel!();
+          }
+          break;
+        case GestureState.threeFingerVerticalDrag:
+          // Reset drag state if needed, currently self-contained
+          break;
+        default:
+          break;
+      }
+      _ended = true;
     }
     _currentState = GestureState.none;
   }
@@ -537,6 +765,8 @@ class HoldTapMoveGestureRecognizer extends GestureRecognizer {
 }
 
 class DoubleFinerTapGestureRecognizer extends GestureRecognizer {
+  static const double kTwoFingerTapTouchSlop = 8.0;
+
   DoubleFinerTapGestureRecognizer({
     Object? debugOwner,
     Set<PointerDeviceKind>? supportedDevices,
@@ -616,16 +846,21 @@ class DoubleFinerTapGestureRecognizer extends GestureRecognizer {
   }
 
   void _handleEvent(PointerEvent event) {
-    final _TapTracker tracker = _trackers[event.pointer]!;
+    final _TapTracker? tracker = _trackers[event.pointer];
+    if (tracker == null) {
+      return;
+    }
     if (event is PointerUpEvent) {
       debugPrint("PointerUpEvent");
       _upTap.add(tracker.pointer);
     } else if (event is PointerMoveEvent) {
-      if (!tracker.isWithinGlobalTolerance(event, kDoubleTapTouchSlop)) {
-        _reject(tracker);
+      if (!tracker.isWithinGlobalTolerance(event, kTwoFingerTapTouchSlop)) {
+        _checkCancel();
+        _reset();
       }
     } else if (event is PointerCancelEvent) {
-      _reject(tracker);
+      _checkCancel();
+      _reset();
     }
   }
 
@@ -642,6 +877,9 @@ class DoubleFinerTapGestureRecognizer extends GestureRecognizer {
     // If tracker is still null, we rejected ourselves already
     if (tracker != null) {
       _reject(tracker);
+      if (_isStart) {
+        _reset();
+      }
     }
   }
 
@@ -668,6 +906,8 @@ class DoubleFinerTapGestureRecognizer extends GestureRecognizer {
   }
 
   void _reset() {
+    _isStart = false;
+    _upTap.clear();
     _stopFirstTapUpTimer();
     _firstTap = null;
     _clearTrackers();

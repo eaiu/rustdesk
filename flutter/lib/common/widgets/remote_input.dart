@@ -94,6 +94,7 @@ class _RawTouchGestureDetectorRegionState
   double _scale = 1;
   final TwoFingerGestureIntentResolver _twoFingerIntent =
       TwoFingerGestureIntentResolver();
+  CustomTouchGestureRecognizer? _touchGestureRecognizer;
 
   // Workaround tap down event when two fingers are used to scale(mobile)
   TapDownDetails? _lastTapDownDetails;
@@ -104,6 +105,9 @@ class _RawTouchGestureDetectorRegionState
   // `onDoubleTap()` does not provide the position of the tap event.
   Offset _lastPosOfDoubleTapDown = Offset.zero;
   bool _touchModePanStarted = false;
+  bool _touchLeftButtonDown = false;
+  bool _twoFingerActive = false;
+  bool _twoFingerScrollCursorMoved = false;
   Offset _doubleFinerTapPosition = Offset.zero;
 
   // For mouse mode, we need to block the events when the cursor is in a blocked area.
@@ -139,7 +143,18 @@ class _RawTouchGestureDetectorRegionState
             _lastTapDownPositionForMouseMode!.dy);
   }
 
+  Future<void> _releaseTouchLeftButton() async {
+    _touchModePanStarted = false;
+    if (_touchLeftButtonDown) {
+      _touchLeftButtonDown = false;
+      await inputModel.sendMouse('up', MouseButtons.left);
+    }
+  }
+
   onTapDown(TapDownDetails d) async {
+    if (_twoFingerActive) {
+      return;
+    }
     lastDeviceKind = d.kind;
     _lastTapDownGlobalPosition = d.globalPosition;
     if (isNotTouchBasedDevice()) {
@@ -157,7 +172,7 @@ class _RawTouchGestureDetectorRegionState
   onTapUp(TapUpDetails d) async {
     final TapDownDetails? lastTapDownDetails = _lastTapDownDetails;
     _lastTapDownDetails = null;
-    if (isNotTouchBasedDevice()) {
+    if (_twoFingerActive || isNotTouchBasedDevice()) {
       return;
     }
     // Filter duplicate touch tap events on iOS (Magic Mouse issue).
@@ -178,7 +193,7 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onTap() async {
-    if (isNotTouchBasedDevice()) {
+    if (_twoFingerActive || isNotTouchBasedDevice()) {
       return;
     }
     // Filter duplicate touch tap events on iOS (Magic Mouse issue).
@@ -198,6 +213,9 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onDoubleTapDown(TapDownDetails d) async {
+    if (_twoFingerActive) {
+      return;
+    }
     lastDeviceKind = d.kind;
     if (isNotTouchBasedDevice()) {
       return;
@@ -211,7 +229,7 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onDoubleTap() async {
-    if (isNotTouchBasedDevice()) {
+    if (_twoFingerActive || isNotTouchBasedDevice()) {
       return;
     }
     if (ffiModel.touchMode && ffi.cursorModel.lastIsBlocked) {
@@ -232,6 +250,9 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onLongPressDown(LongPressDownDetails d) async {
+    if (_twoFingerActive) {
+      return;
+    }
     lastDeviceKind = d.kind;
     if (isNotTouchBasedDevice()) {
       return;
@@ -254,7 +275,7 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onLongPressUp() async {
-    if (isNotTouchBasedDevice()) {
+    if (_twoFingerActive || isNotTouchBasedDevice()) {
       return;
     }
     if (handleTouch) {
@@ -264,7 +285,7 @@ class _RawTouchGestureDetectorRegionState
 
   // for mobiles
   onLongPress() async {
-    if (isNotTouchBasedDevice()) {
+    if (_twoFingerActive || isNotTouchBasedDevice()) {
       return;
     }
     if (!ffi.ffiModel.isPeerMobile) {
@@ -288,7 +309,9 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onLongPressMoveUpdate(LongPressMoveUpdateDetails d) async {
-    if (!ffiModel.isPeerMobile || isNotTouchBasedDevice()) {
+    if (_twoFingerActive ||
+        !ffiModel.isPeerMobile ||
+        isNotTouchBasedDevice()) {
       return;
     }
     if (handleTouch) {
@@ -300,6 +323,9 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onDoubleFinerTapDown(TapDownDetails d) async {
+    if (_twoFingerActive) {
+      return;
+    }
     lastDeviceKind = d.kind;
     if (isNotTouchBasedDevice()) {
       return;
@@ -309,6 +335,9 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onDoubleFinerTap(TapDownDetails d) async {
+    if (_twoFingerActive) {
+      return;
+    }
     lastDeviceKind = d.kind;
     if (isNotTouchBasedDevice()) {
       return;
@@ -357,6 +386,9 @@ class _RawTouchGestureDetectorRegionState
   onOneFingerPanStart(BuildContext context, DragStartDetails d) async {
     final TapDownDetails? lastTapDownDetails = _lastTapDownDetails;
     _lastTapDownDetails = null;
+    if (_twoFingerActive) {
+      return;
+    }
     lastDeviceKind = d.kind ?? lastDeviceKind;
     if (isNotTouchBasedDevice()) {
       return;
@@ -365,6 +397,9 @@ class _RawTouchGestureDetectorRegionState
       if (lastTapDownDetails != null) {
         await ffi.cursorModel.move(lastTapDownDetails.localPosition.dx,
             lastTapDownDetails.localPosition.dy);
+        if (_twoFingerActive) {
+          return;
+        }
       }
       if (ffi.cursorModel.shouldBlock(d.localPosition.dx, d.localPosition.dy)) {
         return;
@@ -387,10 +422,17 @@ class _RawTouchGestureDetectorRegionState
           500) {
         await ffi.cursorModel
             .move(_cacheLongPressPosition.dx, _cacheLongPressPosition.dy);
+        if (!_touchModePanStarted || _twoFingerActive) {
+          return;
+        }
       }
       // In relative mouse mode, skip mouse down - only send movement via sendMobileRelativeMouseMove
       if (!inputModel.relativeMouseMode.value) {
+        _touchLeftButtonDown = true;
         await inputModel.sendMouse('down', MouseButtons.left);
+      }
+      if (!_touchModePanStarted || _twoFingerActive) {
+        return;
       }
       await ffi.cursorModel.move(d.localPosition.dx, d.localPosition.dy);
     } else {
@@ -407,7 +449,7 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onOneFingerPanUpdate(DragUpdateDetails d) async {
-    if (isNotTouchBasedDevice()) {
+    if (_twoFingerActive || isNotTouchBasedDevice()) {
       return;
     }
     if (ffi.cursorModel.shouldBlock(d.localPosition.dx, d.localPosition.dy)) {
@@ -435,33 +477,46 @@ class _RawTouchGestureDetectorRegionState
     if (handleTouch) {
       // In relative mouse mode, skip mouse up - matches the skipped mouse down in onOneFingerPanStart
       if (!inputModel.relativeMouseMode.value) {
-        await inputModel.sendMouse('up', MouseButtons.left);
+        await _releaseTouchLeftButton();
       }
     }
   }
 
-  // Reset `_touchModePanStarted` if the one-finger pan gesture is cancelled
-  // or rejected by the gesture arena. Without this, the flag can remain
-  // stuck in the "started" state and cause issues such as the Magic Mouse
-  // double-click problem on iPad with magic mouse.
-  onOneFingerPanCancel() {
-    _touchModePanStarted = false;
+  // Reset `_touchModePanStarted` and release any held left button if the
+  // one-finger pan gesture is cancelled or preempted by a multi-finger gesture.
+  onOneFingerPanCancel() async {
+    if (isDesktop || isWebDesktop) {
+      ffi.cursorModel.clearRemoteWindowCoords();
+    }
+    await _releaseTouchLeftButton();
   }
 
   // scale + pan event
-  onTwoFingerScaleStart(ScaleStartDetails d) {
+  onTwoFingerScaleStart(ScaleStartDetails d) async {
     _lastTapDownDetails = null;
     if (ffiModel.twoFingerScroll) {
       _scale = 1;
       _twoFingerIntent.reset();
+      _twoFingerScrollCursorMoved = false;
     }
     if (isNotTouchBasedDevice()) {
+      await _releaseTouchLeftButton();
       return;
     }
     if (isSpecialHoldDragActive) {
       // Initialize the last focal point to calculate deltas manually.
       _lastSpecialHoldDragFocalPoint = d.focalPoint;
+      return;
     }
+    if (ffiModel.twoFingerScroll && !(isDesktop || isWebDesktop)) {
+      _twoFingerActive = true;
+      final initial = _touchGestureRecognizer?.initialTwoFingerPositions ??
+          _touchGestureRecognizer?.currentTwoFingerPositions;
+      if (initial != null) {
+        _twoFingerIntent.start(initial.$1, initial.$2);
+      }
+    }
+    await _releaseTouchLeftButton();
   }
 
   onTwoFingerScaleUpdate(ScaleUpdateDetails d) async {
@@ -492,19 +547,34 @@ class _RawTouchGestureDetectorRegionState
                     .toJson()));
       }
     } else if (ffiModel.twoFingerScroll) {
+      if (d.pointerCount != 2) {
+        _twoFingerIntent.reset();
+        _twoFingerScrollCursorMoved = false;
+        return;
+      }
+      final pointers = _touchGestureRecognizer?.currentTwoFingerPositions;
       final scrollStep = _twoFingerIntent.update(
         scale: d.scale,
         focalPointDelta: d.focalPointDelta,
+        pointer0: pointers?.$1,
+        pointer1: pointers?.$2,
       );
       if (_twoFingerIntent.intent == TwoFingerGestureIntent.zoom) {
-        if (!canvasLocked && _scale != 0) {
-          ffi.canvasModel.updateScale(d.scale / _scale, d.focalPoint);
+        final diffScale = _twoFingerIntent.diffScale;
+        if (!canvasLocked && diffScale != 1.0) {
+          ffi.canvasModel.updateScale(diffScale, d.focalPoint);
         }
-        if (d.scale > 0) {
-          _scale = d.scale;
+      } else if (_twoFingerIntent.intent == TwoFingerGestureIntent.scroll) {
+        if (handleTouch && !_twoFingerScrollCursorMoved) {
+          _twoFingerScrollCursorMoved = true;
+          if (ffi.cursorModel.isInRemoteRect(d.localFocalPoint)) {
+            await ffi.cursorModel
+                .move(d.localFocalPoint.dx, d.localFocalPoint.dy);
+          }
         }
-      } else if (scrollStep != 0 && !ffi.ffiModel.isPeerAndroid) {
-        inputModel.scroll(scrollStep);
+        if (scrollStep != 0 && !ffi.ffiModel.isPeerAndroid) {
+          inputModel.scroll(scrollStep);
+        }
       }
     } else {
       // mobile
@@ -517,6 +587,8 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onTwoFingerScaleEnd(ScaleEndDetails d) async {
+    _twoFingerActive = false;
+    _twoFingerScrollCursorMoved = false;
     _twoFingerIntent.reset();
     if (isNotTouchBasedDevice()) {
       return;
@@ -534,7 +606,17 @@ class _RawTouchGestureDetectorRegionState
       // bind.sessionSetViewStyle(sessionId: sessionId, value: "");
     }
     if (!isSpecialHoldDragActive) {
-      await inputModel.sendMouse('up', MouseButtons.left);
+      await _releaseTouchLeftButton();
+    }
+  }
+
+  onTwoFingerScaleCancel() async {
+    _twoFingerActive = false;
+    _twoFingerScrollCursorMoved = false;
+    _twoFingerIntent.reset();
+    _scale = 1;
+    if (!isSpecialHoldDragActive) {
+      await _releaseTouchLeftButton();
     }
   }
 
@@ -603,6 +685,7 @@ class _RawTouchGestureDetectorRegionState
       CustomTouchGestureRecognizer:
           GestureRecognizerFactoryWithHandlers<CustomTouchGestureRecognizer>(
               () => CustomTouchGestureRecognizer(), (instance) {
+        _touchGestureRecognizer = instance;
         instance.onOneFingerPanStart =
             (DragStartDetails d) => onOneFingerPanStart(context, d);
         instance
@@ -612,6 +695,7 @@ class _RawTouchGestureDetectorRegionState
           ..onTwoFingerScaleStart = onTwoFingerScaleStart
           ..onTwoFingerScaleUpdate = onTwoFingerScaleUpdate
           ..onTwoFingerScaleEnd = onTwoFingerScaleEnd
+          ..onTwoFingerScaleCancel = onTwoFingerScaleCancel
           ..onThreeFingerVerticalDragUpdate = onThreeFingerVerticalDragUpdate;
       }),
     };
