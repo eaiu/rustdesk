@@ -94,6 +94,18 @@ class TwoFingerGestureIntentResolver {
     if (_intent == TwoFingerGestureIntent.undecided) {
       final Offset v0 = cur0 - _start0;
       final Offset v1 = cur1 - _start1;
+      if (v0 == Offset.zero || v1 == Offset.zero) {
+        if (cur0 == _prev0 && cur1 == _prev1) {
+          return 0;
+        }
+        final bool firstSinglePointerUpdate =
+            _prev0 == _start0 && _prev1 == _start1;
+        _prev0 = cur0;
+        _prev1 = cur1;
+        if (firstSinglePointerUpdate) {
+          return 0;
+        }
+      }
       final double dot = v0.dx * v1.dx + v0.dy * v1.dy;
       final double deltaSpan = (curSpan - _startSpan).abs();
       final double minDist =
@@ -289,6 +301,7 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
 
   @override
   void didStopTrackingLastPointer(int pointer) {
+    _debounceTimer?.cancel();
     _activePointers.clear();
     _trackedTwoFingerIds = null;
     _initialTwoFingerPositions = null;
@@ -469,6 +482,8 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
 
   @override
   void rejectGesture(int pointer) {
+    _debounceTimer?.cancel();
+    _resetTimer?.cancel();
     _activePointers.remove(pointer);
     _syncTwoFingerTracking();
     super.rejectGesture(pointer);

@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_hbb/common/widgets/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -89,7 +90,8 @@ void main() {
     final resolver = TwoFingerGestureIntentResolver();
 
     // Vertical asymmetric pinch: finger 0 anchored, finger 1 spreads downward.
-    // Even though midpoint moves downward significantly, it must resolve to zoom.
+    // First single-pointer update defers so a paired scroll pointer can arrive;
+    // second move of finger 1 while finger 0 stays anchored locks to zoom.
     resolver.start(const Offset(100, 100), const Offset(100, 300));
     expect(
       resolver.update(
@@ -100,24 +102,35 @@ void main() {
       ),
       0,
     );
-    expect(resolver.intent, TwoFingerGestureIntent.zoom);
-    // Locking frame emits unit diffScale (no initial jump).
-    expect(resolver.diffScale, 1.0);
-    expect(resolver.zoomFocus, const Offset(100, 206));
+    expect(resolver.intent, TwoFingerGestureIntent.undecided);
 
-    // Subsequent frame emits smooth incremental span ratio with midpoint focus.
     expect(
       resolver.update(
-        scale: 1.16,
-        focalPointDelta: const Offset(0, 10),
+        scale: 1.12,
+        focalPointDelta: const Offset(0, 6),
         pointer0: const Offset(100, 100),
-        pointer1: const Offset(100, 332),
+        pointer1: const Offset(100, 324),
       ),
       0,
     );
     expect(resolver.intent, TwoFingerGestureIntent.zoom);
-    expect(resolver.diffScale, closeTo(232 / 212, 1e-6));
-    expect(resolver.zoomFocus, const Offset(100, 216));
+    // Locking frame emits unit diffScale (no initial jump).
+    expect(resolver.diffScale, 1.0);
+    expect(resolver.zoomFocus, const Offset(100, 212));
+
+    // Subsequent frame emits smooth incremental span ratio with midpoint focus.
+    expect(
+      resolver.update(
+        scale: 1.22,
+        focalPointDelta: const Offset(0, 10),
+        pointer0: const Offset(100, 100),
+        pointer1: const Offset(100, 344),
+      ),
+      0,
+    );
+    expect(resolver.intent, TwoFingerGestureIntent.zoom);
+    expect(resolver.diffScale, closeTo(244 / 224, 1e-6));
+    expect(resolver.zoomFocus, const Offset(100, 222));
 
     // Diagonal asymmetric pinch after reset: finger 0 slightly jitters (< 4px),
     // finger 1 spreads diagonally.
@@ -144,6 +157,38 @@ void main() {
       0,
     );
     expect(resolver.diffScale, greaterThan(1.0));
+  });
+
+  test('single-pointer first move of offset-finger scroll does not hijack zoom',
+      () {
+    final resolver = TwoFingerGestureIntentResolver();
+
+    // Naturally offset fingers ((100, 120) & (140, 170)): first pointer's
+    // (0, 15) move shrinks span by > 10px before second pointer arrives.
+    resolver.start(const Offset(100, 120), const Offset(140, 170));
+    expect(
+      resolver.update(
+        scale: 53.15 / 64.03,
+        focalPointDelta: const Offset(0, 7.5),
+        pointer0: const Offset(100, 135),
+        pointer1: const Offset(140, 170),
+      ),
+      0,
+    );
+    expect(resolver.intent, TwoFingerGestureIntent.undecided);
+
+    // Paired pointer arrives from the same frame -> resolves cleanly to scroll.
+    expect(
+      resolver.update(
+        scale: 1.0,
+        focalPointDelta: const Offset(0, 7.5),
+        pointer0: const Offset(100, 135),
+        pointer1: const Offset(140, 185),
+      ),
+      1,
+    );
+    expect(resolver.intent, TwoFingerGestureIntent.scroll);
+    expect(resolver.diffScale, 1.0);
   });
 
   test('close-together two-finger vertical scroll resists spacing wobble', () {
@@ -438,5 +483,101 @@ void main() {
 
     expect(scrollEvents, isNotEmpty);
     expect(panEvents.length, panCountBeforeScroll);
+  });
+
+  testWidgets(
+      'staggered offset-finger scroll and brisk simultaneous scroll stay scroll',
+      (tester) async {
+    final resolver = TwoFingerGestureIntentResolver();
+    final scrollEvents = <int>[];
+    final scaleEvents = <double>[];
+    CustomTouchGestureRecognizer? activeRecognizer;
+
+    await tester.pumpWidget(RawGestureDetector(
+      behavior: HitTestBehavior.opaque,
+      gestures: <Type, GestureRecognizerFactory>{
+        TapGestureRecognizer:
+            GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
+          TapGestureRecognizer.new,
+          (recognizer) => recognizer..onTap = () {},
+        ),
+        DoubleFinerTapGestureRecognizer: GestureRecognizerFactoryWithHandlers<
+            DoubleFinerTapGestureRecognizer>(
+          DoubleFinerTapGestureRecognizer.new,
+          (recognizer) => recognizer..onDoubleFinerTap = (_) {},
+        ),
+        CustomTouchGestureRecognizer:
+            GestureRecognizerFactoryWithHandlers<CustomTouchGestureRecognizer>(
+          CustomTouchGestureRecognizer.new,
+          (recognizer) {
+            activeRecognizer = recognizer;
+            recognizer
+              ..onOneFingerPanStart = (_) {}
+              ..onOneFingerPanCancel = () {}
+              ..onTwoFingerScaleStart = (_) {
+                resolver.reset();
+                final initial = recognizer.initialTwoFingerPositions ??
+                    recognizer.currentTwoFingerPositions;
+                if (initial != null) {
+                  resolver.start(initial.$1, initial.$2);
+                }
+              }
+              ..onTwoFingerScaleUpdate = (d) {
+                if (d.pointerCount != 2) {
+                  resolver.reset();
+                  return;
+                }
+                final pointers = activeRecognizer?.currentTwoFingerPositions;
+                final step = resolver.update(
+                  scale: d.scale,
+                  focalPointDelta: d.focalPointDelta,
+                  pointer0: pointers?.$1,
+                  pointer1: pointers?.$2,
+                );
+                if (resolver.intent == TwoFingerGestureIntent.zoom) {
+                  scaleEvents.add(resolver.diffScale);
+                } else if (step != 0) {
+                  scrollEvents.add(step);
+                }
+              }
+              ..onTwoFingerScaleEnd = (_) {
+                resolver.reset();
+              };
+          },
+        ),
+      },
+      child: const SizedBox.expand(),
+    ));
+
+    // 1. Staggered 1->2 scroll with naturally offset fingers: (100, 120) & (140, 170).
+    final s1 = await tester.startGesture(const Offset(100, 80), pointer: 1);
+    await s1.moveBy(const Offset(0, 40));
+    await tester.pump(const Duration(milliseconds: 16));
+    final s2 = await tester.startGesture(const Offset(140, 170), pointer: 2);
+    for (var i = 0; i < 3; i++) {
+      await s1.moveBy(const Offset(0, 15));
+      await s2.moveBy(const Offset(0, 15));
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    await s2.up();
+    await s1.up();
+    await tester.pump(const Duration(milliseconds: 250));
+
+    expect(scrollEvents, isNotEmpty);
+    expect(scaleEvents, isEmpty);
+
+    // 2. Brisk simultaneous scroll crossing kPanSlop on pointer 1's first move.
+    final scrollCountAfterStaggered = scrollEvents.length;
+    final b1 = await tester.startGesture(const Offset(100, 100), pointer: 3);
+    final b2 = await tester.startGesture(const Offset(160, 100), pointer: 4);
+    await b1.moveBy(const Offset(0, 74));
+    await b2.moveBy(const Offset(0, 74));
+    await tester.pump(const Duration(milliseconds: 16));
+    await b2.up();
+    await b1.up();
+    await tester.pump(const Duration(milliseconds: 250));
+
+    expect(scrollEvents.length, greaterThan(scrollCountAfterStaggered));
+    expect(scaleEvents, isEmpty);
   });
 }

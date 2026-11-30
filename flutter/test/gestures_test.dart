@@ -232,4 +232,46 @@ void main() {
 
     expect(tapCount, 1);
   });
+
+  testWidgets(
+      'lifting all fingers cancels pending 3-to-2 debounce timer cleanly',
+      (tester) async {
+    var twoFingerStarts = 0;
+
+    await tester.pumpWidget(RawGestureDetector(
+      behavior: HitTestBehavior.opaque,
+      gestures: <Type, GestureRecognizerFactory>{
+        CustomTouchGestureRecognizer:
+            GestureRecognizerFactoryWithHandlers<CustomTouchGestureRecognizer>(
+          CustomTouchGestureRecognizer.new,
+          (recognizer) => recognizer
+            ..onTwoFingerScaleStart = (_) {
+              twoFingerStarts++;
+            }
+            ..onThreeFingerVerticalDragUpdate = (_) {},
+        ),
+      },
+      child: const SizedBox.expand(),
+    ));
+
+    final p1 = await tester.startGesture(const Offset(100, 200), pointer: 1);
+    final p2 = await tester.startGesture(const Offset(160, 200), pointer: 2);
+    final p3 = await tester.startGesture(const Offset(220, 200), pointer: 3);
+    await p1.moveBy(const Offset(0, 20));
+    await p2.moveBy(const Offset(0, 20));
+    await p3.moveBy(const Offset(0, 20));
+    await tester.pump(const Duration(milliseconds: 16));
+
+    // Drop from 3 fingers to 2 and move slightly to arm the 200ms debounce timer,
+    // then lift all remaining fingers before the timer fires.
+    await p3.up();
+    await p1.moveBy(const Offset(0, 10));
+    await p2.moveBy(const Offset(0, 10));
+    await tester.pump(const Duration(milliseconds: 50));
+    await p2.up();
+    await p1.up();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(twoFingerStarts, 0);
+  });
 }
