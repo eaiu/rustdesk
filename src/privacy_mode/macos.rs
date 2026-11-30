@@ -58,11 +58,11 @@ impl PrivacyMode for PrivacyModeImpl {
         // without the need for such cross-component state synchronization.
         self.check_off_conn_id(conn_id)?;
         let success = unsafe { MacSetPrivacyMode(false) };
+        crate::platform::set_host_speaker_mute_privacy_active(false);
         if !success {
             return Err(anyhow!("Failed to turn off privacy mode"));
         }
         self.conn_id = 0;
-        crate::platform::set_host_speaker_mute_privacy_active(false);
         Ok(())
     }
 
@@ -90,6 +90,5 @@ pub fn turn_off_before_lock(conn_id: i32) {
         if let Some(Err(e)) = super::turn_off_privacy(conn_id, None) {
             hbb_common::log::error!("Failed to turn off privacy mode before locking: {}", e);
         }
-        crate::platform::set_host_speaker_mute_privacy_active(false);
     }
 }

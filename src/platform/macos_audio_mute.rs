@@ -130,27 +130,25 @@ static HOST_SPEAKER_MUTE: Mutex<HostSpeakerMuteController<fn(bool) -> bool>> = M
 );
 
 pub fn sync_host_speaker_mute_options() {
+    let mut ctrl = HOST_SPEAKER_MUTE.lock().unwrap();
     let (mute_on_session, mute_on_privacy) = read_mute_options();
-    HOST_SPEAKER_MUTE
-        .lock()
-        .unwrap()
-        .set_options(mute_on_session, mute_on_privacy);
+    ctrl.set_options(mute_on_session, mute_on_privacy);
 }
 
-pub fn set_host_speaker_mute_incoming_sessions(count: usize) {
+// Compute live remote session count and read options under HOST_SPEAKER_MUTE so a
+// racing disconnect or toggle OFF cannot be overwritten by a stale pre-fetched value.
+// Lock order is strictly HOST_SPEAKER_MUTE -> AUTHED_CONNS / Config (released before native FFI).
+pub fn sync_host_speaker_mute_incoming_sessions(read_count: impl FnOnce() -> usize) {
+    let mut ctrl = HOST_SPEAKER_MUTE.lock().unwrap();
+    let count = read_count();
     let (mute_on_session, mute_on_privacy) = read_mute_options();
-    HOST_SPEAKER_MUTE
-        .lock()
-        .unwrap()
-        .update_incoming_sessions_with_options(count, mute_on_session, mute_on_privacy);
+    ctrl.update_incoming_sessions_with_options(count, mute_on_session, mute_on_privacy);
 }
 
 pub fn set_host_speaker_mute_privacy_active(active: bool) {
+    let mut ctrl = HOST_SPEAKER_MUTE.lock().unwrap();
     let (mute_on_session, mute_on_privacy) = read_mute_options();
-    HOST_SPEAKER_MUTE
-        .lock()
-        .unwrap()
-        .update_privacy_active_with_options(active, mute_on_session, mute_on_privacy);
+    ctrl.update_privacy_active_with_options(active, mute_on_session, mute_on_privacy);
 }
 
 pub fn restore_host_speaker_mute() {

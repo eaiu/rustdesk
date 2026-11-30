@@ -1,10 +1,12 @@
 #import <AudioToolbox/AudioServices.h>
 #import <CoreAudio/CoreAudio.h>
+#import <CoreFoundation/CoreFoundation.h>
 #import <dispatch/dispatch.h>
 
 #include <atomic>
 #include <cstdint>
 #include <map>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -31,6 +33,8 @@ enum class MuteMethod {
 
 struct DeviceAudioSnapshot {
     MuteMethod method = MuteMethod::None;
+    std::string deviceUid;
+    AudioDeviceID lastDeviceID = kAudioObjectUnknown;
     std::vector<std::pair<AudioObjectPropertyElement, UInt32>> savedMutes;
     std::vector<std::pair<AudioObjectPropertyElement, Float32>> savedVolumes;
 };
@@ -44,7 +48,8 @@ struct MuteEngineState {
     bool active = false;
     uint64_t activeGen = 0;
     AudioDeviceID currentDevice = kAudioObjectUnknown;
-    std::map<AudioDeviceID, DeviceAudioSnapshot> snapshots;
+    std::string currentDeviceKey;
+    std::map<std::string, DeviceAudioSnapshot> snapshots;
     std::vector<AudioObjectPropertyAddress> systemListeners;
     std::vector<TrackedListener> deviceListeners;
 };
@@ -54,16 +59,32 @@ struct MuteEngineState {
 std::atomic<uint64_t> g_muteGen{0};
 std::atomic<bool> g_muteActive{false};
 
+const void* const kAudioMuteQueueKey = &kAudioMuteQueueKey;
+
 dispatch_queue_t audioMuteQueue() {
-    static dispatch_queue_t queue =
-        dispatch_queue_create("com.rustdesk.host_audio_mute", DISPATCH_QUEUE_SERIAL);
+    static dispatch_queue_t queue = [] {
+        dispatch_queue_t q =
+            dispatch_queue_create("com.rustdesk.host_audio_mute", DISPATCH_QUEUE_SERIAL);
+        dispatch_queue_set_specific(
+            q, kAudioMuteQueueKey, const_cast<void*>(kAudioMuteQueueKey), nullptr);
+        return q;
+    }();
     return queue;
 }
 
-// Accessed exclusively on audioMuteQueue().
+void runOnAudioMuteQueue(dispatch_block_t block) {
+    if (dispatch_get_specific(kAudioMuteQueueKey) == kAudioMuteQueueKey) {
+        block();
+    } else {
+        dispatch_sync(audioMuteQueue(), block);
+    }
+}
+
+// Immortally allocated (matching audioMuteQueue()) so LIFO atexit shutdown hooks
+// and in-flight GCD callbacks can never observe destroyed containers on exit.
 MuteEngineState& engineState() {
-    static MuteEngineState state;
-    return state;
+    static MuteEngineState* state = new MuteEngineState();
+    return *state;
 }
 
 bool isDeviceAlive(AudioDeviceID deviceID) {
@@ -75,13 +96,13 @@ bool isDeviceAlive(AudioDeviceID deviceID) {
         kAudioObjectPropertyScopeGlobal,
         kMainElement,
     };
-    if (!AudioObjectHasProperty(deviceID, &addr)) {
-        return true;
-    }
     UInt32 alive = 0;
     UInt32 size = sizeof(alive);
     OSStatus err = AudioObjectGetPropertyData(deviceID, &addr, 0, nullptr, &size, &alive);
-    return err == noErr && alive != 0;
+    if (err == noErr) {
+        return alive != 0;
+    }
+    return err == kAudioHardwareUnknownPropertyError;
 }
 
 AudioDeviceID getDefaultOutputDevice() {
@@ -98,6 +119,91 @@ AudioDeviceID getDefaultOutputDevice() {
         return kAudioObjectUnknown;
     }
     return deviceID;
+}
+
+std::string getDeviceUID(AudioDeviceID deviceID) {
+    if (deviceID == kAudioObjectUnknown) {
+        return {};
+    }
+    AudioObjectPropertyAddress addr = {
+        kAudioDevicePropertyDeviceUID,
+        kAudioObjectPropertyScopeGlobal,
+        kMainElement,
+    };
+    CFStringRef uidRef = nullptr;
+    UInt32 size = sizeof(uidRef);
+    OSStatus err = AudioObjectGetPropertyData(deviceID, &addr, 0, nullptr, &size, &uidRef);
+    if (err != noErr || uidRef == nullptr) {
+        return {};
+    }
+    std::string result;
+    const char* fastPtr = CFStringGetCStringPtr(uidRef, kCFStringEncodingUTF8);
+    if (fastPtr != nullptr) {
+        result = fastPtr;
+    } else {
+        const CFIndex length = CFStringGetLength(uidRef);
+        const CFIndex maxSize =
+            CFStringGetMaximumSizeForEncoding(length, kCFStringEncodingUTF8) + 1;
+        if (maxSize > 1) {
+            std::vector<char> buf(static_cast<size_t>(maxSize), '\0');
+            if (CFStringGetCString(uidRef, buf.data(), maxSize, kCFStringEncodingUTF8)) {
+                result = buf.data();
+            }
+        }
+    }
+    CFRelease(uidRef);
+    return result;
+}
+
+std::string makeDeviceKey(AudioDeviceID deviceID, std::string* outUid) {
+    std::string uid = getDeviceUID(deviceID);
+    if (!uid.empty()) {
+        if (outUid != nullptr) {
+            *outUid = uid;
+        }
+        return "uid:" + uid;
+    }
+    if (outUid != nullptr) {
+        outUid->clear();
+    }
+    return "id:" + std::to_string(deviceID);
+}
+
+AudioDeviceID translateUIDToDevice(const std::string& uid) {
+    if (uid.empty()) {
+        return kAudioObjectUnknown;
+    }
+    CFStringRef cfUid =
+        CFStringCreateWithCString(kCFAllocatorDefault, uid.c_str(), kCFStringEncodingUTF8);
+    if (cfUid == nullptr) {
+        return kAudioObjectUnknown;
+    }
+    AudioObjectPropertyAddress addr = {
+        kAudioHardwarePropertyTranslateUIDToDevice,
+        kAudioObjectPropertyScopeGlobal,
+        kMainElement,
+    };
+    AudioDeviceID deviceID = kAudioObjectUnknown;
+    UInt32 size = sizeof(deviceID);
+    OSStatus err = AudioObjectGetPropertyData(
+        kAudioObjectSystemObject, &addr, sizeof(cfUid), &cfUid, &size, &deviceID);
+    CFRelease(cfUid);
+    if (err != noErr) {
+        return kAudioObjectUnknown;
+    }
+    return deviceID;
+}
+
+AudioDeviceID resolveDeviceForSnapshot(const DeviceAudioSnapshot& snapshot) {
+    if (!snapshot.deviceUid.empty()) {
+        const AudioDeviceID translated = translateUIDToDevice(snapshot.deviceUid);
+        return (translated != kAudioObjectUnknown && isDeviceAlive(translated))
+                   ? translated
+                   : kAudioObjectUnknown;
+    }
+    return (snapshot.lastDeviceID != kAudioObjectUnknown && isDeviceAlive(snapshot.lastDeviceID))
+               ? snapshot.lastDeviceID
+               : kAudioObjectUnknown;
 }
 
 bool isOutputPropertySettable(
@@ -171,7 +277,7 @@ bool writeOutputFloat32(
     return AudioObjectSetPropertyData(deviceID, &addr, 0, nullptr, sizeof(value), &value) == noErr;
 }
 
-void handleSystemChangeOnQueue(uint64_t gen);
+void handleSystemChangeOnQueue(uint64_t gen, bool serviceRestarted);
 void handleDevicePropertyChangeOnQueue(uint64_t gen, AudioDeviceID deviceID);
 
 OSStatus onSystemPropertyChanged(
@@ -183,11 +289,16 @@ OSStatus onSystemPropertyChanged(
         return noErr;
     }
     bool relevant = false;
+    bool serviceRestarted = false;
     for (UInt32 i = 0; i < inNumberAddresses; ++i) {
-        if (inAddresses[i].mSelector == kAudioHardwarePropertyDefaultOutputDevice ||
-            inAddresses[i].mSelector == kAudioHardwarePropertyDevices) {
+        const AudioObjectPropertySelector selector = inAddresses[i].mSelector;
+        if (selector == kAudioHardwarePropertyServiceRestarted) {
             relevant = true;
-            break;
+            serviceRestarted = true;
+        } else if (
+            selector == kAudioHardwarePropertyDefaultOutputDevice ||
+            selector == kAudioHardwarePropertyDevices) {
+            relevant = true;
         }
     }
     if (!relevant) {
@@ -195,7 +306,7 @@ OSStatus onSystemPropertyChanged(
     }
     const uint64_t gen = g_muteGen.load(std::memory_order_acquire);
     dispatch_async(audioMuteQueue(), ^{
-        handleSystemChangeOnQueue(gen);
+        handleSystemChangeOnQueue(gen, serviceRestarted);
     });
     return noErr;
 }
@@ -228,6 +339,11 @@ void attachSystemListeners(MuteEngineState& state) {
         },
         {
             kAudioHardwarePropertyDevices,
+            kAudioObjectPropertyScopeGlobal,
+            kMainElement,
+        },
+        {
+            kAudioHardwarePropertyServiceRestarted,
             kAudioObjectPropertyScopeGlobal,
             kMainElement,
         },
@@ -299,8 +415,11 @@ void attachDeviceListeners(
     }
 }
 
-void ensureDeviceMutedOnQueue(const MuteEngineState& state, AudioDeviceID deviceID) {
-    const auto it = state.snapshots.find(deviceID);
+void ensureDeviceMutedOnQueue(
+    const MuteEngineState& state,
+    const std::string& deviceKey,
+    AudioDeviceID deviceID) {
+    const auto it = state.snapshots.find(deviceKey);
     if (it == state.snapshots.end() || !isDeviceAlive(deviceID)) {
         return;
     }
@@ -340,34 +459,46 @@ void ensureDeviceMutedOnQueue(const MuteEngineState& state, AudioDeviceID device
     }
 }
 
-void restoreDeviceSnapshot(AudioDeviceID deviceID, const DeviceAudioSnapshot& snapshot) {
+bool restoreDeviceSnapshot(AudioDeviceID deviceID, const DeviceAudioSnapshot& snapshot) {
     if (deviceID == kAudioObjectUnknown || !isDeviceAlive(deviceID)) {
-        return;
+        return false;
     }
+    bool allOk = true;
     switch (snapshot.method) {
         case MuteMethod::MuteProperty:
             for (const auto& entry : snapshot.savedMutes) {
-                writeOutputUInt32(deviceID, kAudioDevicePropertyMute, entry.first, entry.second);
+                if (!writeOutputUInt32(
+                        deviceID, kAudioDevicePropertyMute, entry.first, entry.second)) {
+                    allOk = false;
+                }
             }
             break;
         case MuteMethod::VirtualVolume:
             for (const auto& entry : snapshot.savedVolumes) {
-                writeOutputFloat32(deviceID, kVirtualMainVolumeSelector, entry.first, entry.second);
+                if (!writeOutputFloat32(
+                        deviceID, kVirtualMainVolumeSelector, entry.first, entry.second)) {
+                    allOk = false;
+                }
             }
             break;
         case MuteMethod::ChannelVolume:
             for (const auto& entry : snapshot.savedVolumes) {
-                writeOutputFloat32(
-                    deviceID, kAudioDevicePropertyVolumeScalar, entry.first, entry.second);
+                if (!writeOutputFloat32(
+                        deviceID, kAudioDevicePropertyVolumeScalar, entry.first, entry.second)) {
+                    allOk = false;
+                }
             }
             break;
         case MuteMethod::None:
-            break;
+            return false;
     }
+    return allOk;
 }
 
-DeviceAudioSnapshot snapshotAndMuteDevice(AudioDeviceID deviceID) {
+DeviceAudioSnapshot snapshotAndMuteDevice(AudioDeviceID deviceID, const std::string& deviceUid) {
     DeviceAudioSnapshot snapshot;
+    snapshot.deviceUid = deviceUid;
+    snapshot.lastDeviceID = deviceID;
     if (deviceID == kAudioObjectUnknown || !isDeviceAlive(deviceID)) {
         return snapshot;
     }
@@ -455,41 +586,63 @@ DeviceAudioSnapshot snapshotAndMuteDevice(AudioDeviceID deviceID) {
 void activateDeviceOnQueue(MuteEngineState& state, AudioDeviceID deviceID) {
     state.currentDevice = deviceID;
     if (deviceID == kAudioObjectUnknown) {
+        state.currentDeviceKey.clear();
         detachAllDeviceListeners(state);
         return;
     }
 
-    auto existing = state.snapshots.find(deviceID);
+    std::string uid;
+    const std::string key = makeDeviceKey(deviceID, &uid);
+    state.currentDeviceKey = key;
+
+    auto existing = state.snapshots.find(key);
     if (existing != state.snapshots.end()) {
-        ensureDeviceMutedOnQueue(state, deviceID);
+        existing->second.lastDeviceID = deviceID;
+        ensureDeviceMutedOnQueue(state, key, deviceID);
         attachDeviceListeners(state, deviceID, existing->second);
         return;
     }
 
-    DeviceAudioSnapshot snapshot = snapshotAndMuteDevice(deviceID);
+    DeviceAudioSnapshot snapshot = snapshotAndMuteDevice(deviceID, uid);
     if (snapshot.method != MuteMethod::None) {
-        auto [it, _] = state.snapshots.emplace(deviceID, std::move(snapshot));
+        auto [it, _] = state.snapshots.emplace(key, std::move(snapshot));
         attachDeviceListeners(state, deviceID, it->second);
     } else {
         detachAllDeviceListeners(state);
     }
 }
 
-void handleSystemChangeOnQueue(uint64_t gen) {
+void handleSystemChangeOnQueue(uint64_t gen, bool serviceRestarted) {
     MuteEngineState& state = engineState();
     if (!state.active || state.activeGen != gen) {
         return;
     }
 
+    if (serviceRestarted) {
+        detachAllDeviceListeners(state);
+        detachSystemListeners(state);
+        attachSystemListeners(state);
+        state.currentDevice = kAudioObjectUnknown;
+        state.currentDeviceKey.clear();
+        activateDeviceOnQueue(state, getDefaultOutputDevice());
+        return;
+    }
+
     const AudioDeviceID newDevice = getDefaultOutputDevice();
     if (newDevice != state.currentDevice) {
-        const AudioDeviceID oldDevice = state.currentDevice;
+        const std::string oldKey = state.currentDeviceKey;
+        const std::string newKey =
+            (newDevice != kAudioObjectUnknown) ? makeDeviceKey(newDevice, nullptr) : std::string();
         detachAllDeviceListeners(state);
-        if (oldDevice != kAudioObjectUnknown) {
-            auto it = state.snapshots.find(oldDevice);
+        if (!oldKey.empty() && oldKey != newKey) {
+            auto it = state.snapshots.find(oldKey);
             if (it != state.snapshots.end()) {
-                restoreDeviceSnapshot(oldDevice, it->second);
-                state.snapshots.erase(it);
+                const AudioDeviceID targetID = resolveDeviceForSnapshot(it->second);
+                // Preserve the original snapshot if the device disappeared transiently
+                // (e.g. coreaudiod restart or display/USB sleep) so reappearance restores cleanly.
+                if (targetID != kAudioObjectUnknown && restoreDeviceSnapshot(targetID, it->second)) {
+                    state.snapshots.erase(it);
+                }
             }
         }
         activateDeviceOnQueue(state, newDevice);
@@ -497,27 +650,29 @@ void handleSystemChangeOnQueue(uint64_t gen) {
     }
 
     if (newDevice != kAudioObjectUnknown) {
-        if (state.snapshots.find(newDevice) == state.snapshots.end()) {
+        if (state.currentDeviceKey.empty() ||
+            state.snapshots.find(state.currentDeviceKey) == state.snapshots.end()) {
             activateDeviceOnQueue(state, newDevice);
         } else {
-            ensureDeviceMutedOnQueue(state, newDevice);
+            ensureDeviceMutedOnQueue(state, state.currentDeviceKey, newDevice);
         }
     }
 }
 
 void handleDevicePropertyChangeOnQueue(uint64_t gen, AudioDeviceID deviceID) {
     MuteEngineState& state = engineState();
-    if (!state.active || state.activeGen != gen || deviceID != state.currentDevice) {
+    if (!state.active || state.activeGen != gen || deviceID != state.currentDevice ||
+        state.currentDeviceKey.empty()) {
         return;
     }
-    ensureDeviceMutedOnQueue(state, deviceID);
+    ensureDeviceMutedOnQueue(state, state.currentDeviceKey, deviceID);
 }
 
 }  // namespace
 
 extern "C" bool MacSetHostSpeakerMute(bool enabled) {
     __block bool result = true;
-    dispatch_sync(audioMuteQueue(), ^{
+    runOnAudioMuteQueue(^{
         MuteEngineState& state = engineState();
         if (enabled) {
             if (!state.active) {
@@ -530,9 +685,9 @@ extern "C" bool MacSetHostSpeakerMute(bool enabled) {
             } else {
                 const AudioDeviceID cur = getDefaultOutputDevice();
                 if (cur != state.currentDevice) {
-                    handleSystemChangeOnQueue(state.activeGen);
-                } else if (cur != kAudioObjectUnknown) {
-                    ensureDeviceMutedOnQueue(state, cur);
+                    handleSystemChangeOnQueue(state.activeGen, false);
+                } else if (cur != kAudioObjectUnknown && !state.currentDeviceKey.empty()) {
+                    ensureDeviceMutedOnQueue(state, state.currentDeviceKey, cur);
                 }
             }
             result = state.active;
@@ -547,10 +702,14 @@ extern "C" bool MacSetHostSpeakerMute(bool enabled) {
             detachSystemListeners(state);
 
             for (const auto& entry : state.snapshots) {
-                restoreDeviceSnapshot(entry.first, entry.second);
+                const AudioDeviceID targetID = resolveDeviceForSnapshot(entry.second);
+                if (targetID != kAudioObjectUnknown) {
+                    restoreDeviceSnapshot(targetID, entry.second);
+                }
             }
             state.snapshots.clear();
             state.currentDevice = kAudioObjectUnknown;
+            state.currentDeviceKey.clear();
             result = true;
         }
     });

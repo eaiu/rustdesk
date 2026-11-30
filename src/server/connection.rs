@@ -7119,7 +7119,14 @@ mod raii {
                 .unwrap()
                 .send((conn_count, remote_count)));
             #[cfg(target_os = "macos")]
-            crate::platform::set_host_speaker_mute_incoming_sessions(remote_count);
+            crate::platform::sync_host_speaker_mute_incoming_sessions(|| {
+                AUTHED_CONNS
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|c| c.conn_type == AuthConnType::Remote)
+                    .count()
+            });
         }
 
         pub fn check_wake_lock_on_setting_changed() {
