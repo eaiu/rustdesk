@@ -42,6 +42,10 @@ pub const OPTION_ENABLE_CAMERA: &str = "enable-camera";
 pub const OPTION_ENABLE_TERMINAL: &str = "enable-terminal";
 pub const OPTION_TERMINAL_PERSISTENT: &str = "terminal-persistent";
 pub const OPTION_ENABLE_AUDIO: &str = "enable-audio";
+pub const OPTION_ALLOW_MUTE_HOST_DURING_INCOMING_SESSIONS: &str =
+    "allow-mute-host-during-incoming-sessions";
+pub const OPTION_ALLOW_MUTE_HOST_DURING_PRIVACY_MODE: &str =
+    "allow-mute-host-during-privacy-mode";
 pub const OPTION_ENABLE_TUNNEL: &str = "enable-tunnel";
 pub const OPTION_ENABLE_REMOTE_RESTART: &str = "enable-remote-restart";
 pub const OPTION_ENABLE_RECORD_SESSION: &str = "enable-record-session";
@@ -282,6 +286,8 @@ pub const KEYS_SETTINGS: &[&str] = &[
     OPTION_ENABLE_TERMINAL,
     OPTION_ENABLE_REMOTE_PRINTER,
     OPTION_ENABLE_AUDIO,
+    OPTION_ALLOW_MUTE_HOST_DURING_INCOMING_SESSIONS,
+    OPTION_ALLOW_MUTE_HOST_DURING_PRIVACY_MODE,
     OPTION_ENABLE_TUNNEL,
     OPTION_ENABLE_REMOTE_RESTART,
     OPTION_ENABLE_RECORD_SESSION,

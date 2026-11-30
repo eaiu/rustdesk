@@ -830,5 +830,10 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("drm-capture-tip", "透過 RustDesk 服務直接從顯示卡擷取螢幕，不會再跳出 Wayland 的螢幕分享確認，登入畫面也能使用。並非所有裝置都支援；如果連線時仍要求確認螢幕分享，請關閉此選項或改用 X11。變更此選項會中斷目前的工作階段。"),
         ("wayland-drm-tip", "如需在 Wayland 上無人值守存取，請嘗試 DRM 擷取螢幕；若無法運作，請使用 X11。"),
         ("login-wayland-drm-tip", "如需存取 Wayland 登入畫面，請嘗試 DRM 擷取螢幕，或將其切換到 X11。"),
+        ("Local speakers", "本機揚聲器"),
+        ("Mute local speakers during incoming sessions", "在傳入工作階段期間靜音本機揚聲器"),
+        ("mute-host-during-incoming-sessions-tip", "在有傳入遠端工作階段期間自動靜音此 Mac 的本機揚聲器。遠端音訊傳輸不受影響，所有工作階段結束後自動恢復原有的靜音狀態或音量。"),
+        ("Mute local speakers during privacy mode", "在隱私模式期間靜音本機揚聲器"),
+        ("mute-host-during-privacy-mode-tip", "在開啟隱私模式期間自動靜音此 Mac 的本機揚聲器。遠端音訊傳輸不受影響，退出隱私模式後自動恢復原有的靜音狀態或音量。"),
     ].iter().cloned().collect();
 }

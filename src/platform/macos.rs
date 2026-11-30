@@ -5,6 +5,12 @@
 mod update_temp;
 mod verified_dmg;
 
+pub use super::macos_audio_mute::{
+    restore_host_speaker_mute, restore_host_speaker_mute_silent,
+    set_host_speaker_mute_incoming_sessions, set_host_speaker_mute_privacy_active,
+    sync_host_speaker_mute_options,
+};
+
 #[cfg(test)]
 #[path = "macos/verified_dmg_tests.rs"]
 mod verified_dmg_tests;

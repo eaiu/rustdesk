@@ -380,9 +380,14 @@ async fn handle_config_options(
         }
         // Authentication update failures must not block unrelated strategy options.
         Config::set_options(non_auth_options);
-        return crate::trusted_devices::config::update_options(options).await;
+        let res = crate::trusted_devices::config::update_options(options).await;
+        #[cfg(target_os = "macos")]
+        crate::platform::sync_host_speaker_mute_options();
+        return res;
     }
     Config::set_options(options);
+    #[cfg(target_os = "macos")]
+    crate::platform::sync_host_speaker_mute_options();
     Ok(())
 }
 

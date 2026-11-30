@@ -801,6 +801,10 @@ pub struct CheckIfRestart {
     disable_udp: String,
     allow_insecure_tls_fallback: String,
     api_server: String,
+    #[cfg(target_os = "macos")]
+    mute_host_during_incoming_sessions: String,
+    #[cfg(target_os = "macos")]
+    mute_host_during_privacy_mode: String,
 }
 
 impl CheckIfRestart {
@@ -816,6 +820,14 @@ impl CheckIfRestart {
                 keys::OPTION_ALLOW_INSECURE_TLS_FALLBACK,
             ),
             api_server: Config::get_option("api-server"),
+            #[cfg(target_os = "macos")]
+            mute_host_during_incoming_sessions: Config::get_option(
+                keys::OPTION_ALLOW_MUTE_HOST_DURING_INCOMING_SESSIONS,
+            ),
+            #[cfg(target_os = "macos")]
+            mute_host_during_privacy_mode: Config::get_option(
+                keys::OPTION_ALLOW_MUTE_HOST_DURING_PRIVACY_MODE,
+            ),
         }
     }
 }
@@ -846,6 +858,21 @@ impl Drop for CheckIfRestart {
                 Some(Config::get_option("voice-call-input")),
                 true,
             )
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let stop_service_now = Config::get_option("stop-service");
+            if self.stop_service != stop_service_now
+                && config::option2bool("stop-service", &stop_service_now)
+            {
+                crate::platform::restore_host_speaker_mute();
+            } else if self.mute_host_during_incoming_sessions
+                != Config::get_option(keys::OPTION_ALLOW_MUTE_HOST_DURING_INCOMING_SESSIONS)
+                || self.mute_host_during_privacy_mode
+                    != Config::get_option(keys::OPTION_ALLOW_MUTE_HOST_DURING_PRIVACY_MODE)
+            {
+                crate::platform::sync_host_speaker_mute_options();
+            }
         }
     }
 }
@@ -878,6 +905,8 @@ async fn handle(data: Data, stream: &mut Connection) {
                 if is_server() {
                     let _ = privacy_mode::turn_off_privacy(0, Some(PrivacyModeState::OffByPeer));
                 }
+                #[cfg(target_os = "macos")]
+                crate::platform::restore_host_speaker_mute();
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 if crate::is_main() {
                     // below part is for main windows can be reopen during rustdesk installation and installing service from UI
@@ -2082,6 +2111,10 @@ pub async fn set_options(value: HashMap<String, String>) -> ResultType<()> {
         }
     }
     Config::set_options(value);
+    #[cfg(target_os = "macos")]
+    if crate::common::is_server_running() {
+        crate::platform::sync_host_speaker_mute_options();
+    }
     Ok(())
 }
 
