@@ -300,8 +300,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("session-keep-alive-paused-tip", "Video paused. Disconnects at {} unless you return."),
         ("mac-privacy-overlay-text-tip", "Leave empty to use default hint text"),
         ("mac-privacy-escape-shortcut-tip", "Press Ctrl + Option + Cmd + P locally to exit privacy mode."),
-        ("mute-host-during-incoming-sessions-tip", "Automatically mute this Mac's local speakers while incoming remote sessions are active. Remote audio streaming continues normally, and the original mute state or volume is restored automatically when all sessions end."),
-        ("mute-host-during-privacy-mode-tip", "Automatically mute this Mac's local speakers while privacy mode is active. Remote audio streaming continues normally, and the original mute state or volume is restored automatically when privacy mode exits."),
+        ("mute-host-during-incoming-sessions-tip", "Automatically mute this device's local speakers while incoming remote sessions are active. Remote audio streaming continues normally, and the original mute state or volume is restored automatically when all sessions end."),
+        ("mute-host-during-privacy-mode-tip", "Automatically mute this device's local speakers while privacy mode is active. Remote audio streaming continues normally, and the original mute state or volume is restored automatically when privacy mode exits."),
         ("ice-servers-tip", "Comma-separated STUN/TURN URLs, e.g. stun:host:3478 or turn://user:pass@host:3478. Leave empty to use built-in defaults."),
     ].iter().cloned().collect();
 }

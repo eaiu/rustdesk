@@ -11,6 +11,9 @@ pub mod windows;
 #[cfg(windows)]
 pub mod win_device;
 
+#[cfg(any(windows, test))]
+pub mod windows_audio_mute;
+
 #[cfg(target_os = "macos")]
 pub mod macos;
 

@@ -6949,7 +6949,7 @@ extern "C" fn connection_shutdown_hook() {
     {
         *WALLPAPER_REMOVER.lock().unwrap() = None;
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     crate::platform::restore_host_speaker_mute_silent();
 }
 
@@ -7137,7 +7137,7 @@ mod raii {
                 .lock()
                 .unwrap()
                 .send((conn_count, remote_count)));
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             crate::platform::sync_host_speaker_mute_incoming_sessions(|| {
                 AUTHED_CONNS
                     .lock()

@@ -29,7 +29,26 @@ pub mod macos;
 #[cfg(windows)]
 mod win_virtual_display;
 #[cfg(windows)]
-pub use win_virtual_display::{check_privacy_mode, restore_reg_connectivity};
+pub use win_virtual_display::restore_reg_connectivity;
+
+#[cfg(windows)]
+pub fn check_privacy_mode() {
+    let was_active = PRIVACY_MODE.try_lock().ok().is_some_and(|guard| {
+        guard
+            .as_ref()
+            .is_some_and(|pm| pm.pre_conn_id() != INVALID_PRIVACY_MODE_CONN_ID)
+    });
+    win_virtual_display::check_privacy_mode();
+    if was_active {
+        let privacy_mode = PRIVACY_MODE.lock().unwrap();
+        let still_active = privacy_mode
+            .as_ref()
+            .is_some_and(|pm| pm.pre_conn_id() != INVALID_PRIVACY_MODE_CONN_ID);
+        if !still_active {
+            crate::platform::set_host_speaker_mute_privacy_active(false);
+        }
+    }
+}
 
 pub const INVALID_PRIVACY_MODE_CONN_ID: i32 = 0;
 pub const OCCUPIED: &'static str = "Privacy occupied by another one.";
@@ -186,7 +205,12 @@ pub fn init() -> Option<ResultType<()>> {
 
 #[inline]
 pub fn clear() -> Option<()> {
-    Some(PRIVACY_MODE.lock().unwrap().as_mut()?.clear())
+    let mut privacy_mode = PRIVACY_MODE.lock().unwrap();
+    let mode = privacy_mode.as_mut()?;
+    mode.clear();
+    #[cfg(windows)]
+    crate::platform::set_host_speaker_mute_privacy_active(false);
+    Some(())
 }
 
 #[inline]
@@ -200,6 +224,8 @@ pub fn switch(impl_key: &str) {
 
     if let Some(creator) = PRIVACY_MODE_CREATOR.lock().unwrap().get(impl_key) {
         *privacy_mode_lock = Some(creator(impl_key));
+        #[cfg(windows)]
+        crate::platform::set_host_speaker_mute_privacy_active(false);
     }
 }
 
@@ -370,12 +396,24 @@ fn turn_on_privacy_sync(
     #[cfg(windows)]
     if let Some(index) = prepared_display {
         if let Err(error) = privacy_mode.add_prepared_virtual_display(index) {
+            if privacy_mode.pre_conn_id() == INVALID_PRIVACY_MODE_CONN_ID {
+                crate::platform::set_host_speaker_mute_privacy_active(false);
+            }
             return Some(Err(error));
         }
     }
 
     // turn on privacy mode
-    Some(privacy_mode.turn_on_privacy(conn_id))
+    let res = privacy_mode.turn_on_privacy(conn_id);
+    #[cfg(windows)]
+    match &res {
+        Ok(true) => crate::platform::set_host_speaker_mute_privacy_active(true),
+        _ if privacy_mode.pre_conn_id() == INVALID_PRIVACY_MODE_CONN_ID => {
+            crate::platform::set_host_speaker_mute_privacy_active(false);
+        }
+        _ => {}
+    }
+    Some(res)
 }
 
 #[cfg(not(target_os = "ios"))]
@@ -403,13 +441,14 @@ pub(crate) fn close_other_remote_connections_for_privacy(owner_id: i32) {
 
 #[inline]
 pub fn turn_off_privacy(conn_id: i32, state: Option<PrivacyModeState>) -> Option<ResultType<()>> {
-    Some(
-        PRIVACY_MODE
-            .lock()
-            .unwrap()
-            .as_mut()?
-            .turn_off_privacy(conn_id, state),
-    )
+    let mut privacy_mode = PRIVACY_MODE.lock().unwrap();
+    let mode = privacy_mode.as_mut()?;
+    let res = mode.turn_off_privacy(conn_id, state);
+    #[cfg(windows)]
+    if mode.pre_conn_id() == INVALID_PRIVACY_MODE_CONN_ID {
+        crate::platform::set_host_speaker_mute_privacy_active(false);
+    }
+    Some(res)
 }
 
 #[cfg(target_os = "macos")]

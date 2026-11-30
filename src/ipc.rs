@@ -803,9 +803,9 @@ pub struct CheckIfRestart {
     api_server: String,
     #[cfg(target_os = "macos")]
     prevent_idle_system_sleep: String,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     mute_host_during_incoming_sessions: String,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     mute_host_during_privacy_mode: String,
 }
 
@@ -826,11 +826,11 @@ impl CheckIfRestart {
             prevent_idle_system_sleep: Config::get_option(
                 keys::OPTION_ALLOW_PREVENT_IDLE_SYSTEM_SLEEP,
             ),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             mute_host_during_incoming_sessions: Config::get_option(
                 keys::OPTION_ALLOW_MUTE_HOST_DURING_INCOMING_SESSIONS,
             ),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             mute_host_during_privacy_mode: Config::get_option(
                 keys::OPTION_ALLOW_MUTE_HOST_DURING_PRIVACY_MODE,
             ),
@@ -865,9 +865,10 @@ impl Drop for CheckIfRestart {
                 true,
             )
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
             let stop_service_now = Config::get_option("stop-service");
+            #[cfg(target_os = "macos")]
             if self.stop_service != stop_service_now
                 || self.prevent_idle_system_sleep
                     != Config::get_option(keys::OPTION_ALLOW_PREVENT_IDLE_SYSTEM_SLEEP)
@@ -918,10 +919,9 @@ async fn handle(data: Data, stream: &mut Connection) {
                     let _ = privacy_mode::turn_off_privacy(0, Some(PrivacyModeState::OffByPeer));
                 }
                 #[cfg(target_os = "macos")]
-                {
-                    crate::platform::release_idle_system_sleep_wakelock();
-                    crate::platform::restore_host_speaker_mute();
-                }
+                crate::platform::release_idle_system_sleep_wakelock();
+                #[cfg(any(target_os = "macos", target_os = "windows"))]
+                crate::platform::restore_host_speaker_mute();
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 if crate::is_main() {
                     // below part is for main windows can be reopen during rustdesk installation and installing service from UI
@@ -2130,8 +2130,9 @@ pub async fn set_options(value: HashMap<String, String>) -> ResultType<()> {
         }
     }
     Config::set_options(value);
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     if crate::common::is_server_running() {
+        #[cfg(target_os = "macos")]
         crate::platform::sync_idle_system_sleep_wakelock();
         crate::platform::sync_host_speaker_mute_options();
     }

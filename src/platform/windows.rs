@@ -116,6 +116,11 @@ use installer_shell::{
     escape_nested_cmd_ampersands, shortcut_bytes, staged_shortcut_commands,
     staged_tray_shortcut_commands, validate_install_value,
 };
+pub use super::windows_audio_mute::{
+    restore_host_speaker_mute, restore_host_speaker_mute_silent,
+    set_host_speaker_mute_privacy_active, sync_host_speaker_mute_incoming_sessions,
+    sync_host_speaker_mute_options,
+};
 pub use verified_update::{
     copy_and_verify_update_file_sha256, schedule_current_verified_update_file_cleanup,
     update_to_verified, VerifiedUpdateFile,

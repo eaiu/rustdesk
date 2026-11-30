@@ -795,7 +795,7 @@ class _GeneralState extends State<_General> {
 
     final audioInput =
         AudioInput(builder: builder, isCm: false, isVoiceCall: false);
-    if (!isMacOS) {
+    if (!isMacOS && !isWindows) {
       return audioInput;
     }
     return Column(

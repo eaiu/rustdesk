@@ -733,10 +733,9 @@ pub async fn start_server(is_server: bool, no_server: bool) {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         wait_initial_config_sync().await;
         #[cfg(target_os = "macos")]
-        {
-            crate::platform::sync_idle_system_sleep_wakelock();
-            crate::platform::sync_host_speaker_mute_options();
-        }
+        crate::platform::sync_idle_system_sleep_wakelock();
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        crate::platform::sync_host_speaker_mute_options();
         allow_err!(crate::trusted_devices::initialize());
         #[cfg(target_os = "windows")]
         crate::platform::try_kill_broker();
