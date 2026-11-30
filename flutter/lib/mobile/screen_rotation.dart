@@ -81,10 +81,21 @@ class MobileScreenRotationController extends ChangeNotifier {
   MobileScreenOrientationMode _lastLandscapeMode =
       MobileScreenOrientationMode.landscapeLeft;
   bool _hasAppliedOverride = false;
+  bool _disposed = false;
 
   MobileScreenOrientationMode get mode => _mode;
 
   MobileScreenOrientationMode get lastLandscapeMode => _lastLandscapeMode;
+
+  Future<void> _applyOrientations(
+    List<DeviceOrientation> orientations,
+  ) async {
+    try {
+      await _setPreferredOrientations(orientations);
+    } catch (e) {
+      debugPrint('Failed to set preferred orientations: $e');
+    }
+  }
 
   Future<void> toggle(Orientation currentOrientation) {
     final nextMode = currentOrientation == Orientation.portrait
@@ -94,6 +105,9 @@ class MobileScreenRotationController extends ChangeNotifier {
   }
 
   Future<void> setMode(MobileScreenOrientationMode mode) {
+    if (_disposed) {
+      return Future<void>.value();
+    }
     _mode = mode;
     if (mode == MobileScreenOrientationMode.landscapeLeft ||
         mode == MobileScreenOrientationMode.landscapeRight) {
@@ -101,7 +115,7 @@ class MobileScreenRotationController extends ChangeNotifier {
     }
     _hasAppliedOverride = mode != MobileScreenOrientationMode.auto;
     notifyListeners();
-    return _setPreferredOrientations(preferredOrientationsForMode(mode));
+    return _applyOrientations(preferredOrientationsForMode(mode));
   }
 
   Future<void> restore() {
@@ -110,9 +124,15 @@ class MobileScreenRotationController extends ChangeNotifier {
     }
     _hasAppliedOverride = false;
     _mode = MobileScreenOrientationMode.auto;
-    return _setPreferredOrientations(
+    return _applyOrientations(
       preferredOrientationsForMode(MobileScreenOrientationMode.auto),
     );
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
   }
 }
 
@@ -158,7 +178,7 @@ Future<void> showMobileScreenOrientationSheet(
       );
     },
   );
-  if (selected != null) {
+  if (selected != null && context.mounted) {
     await controller.setMode(selected);
   }
 }

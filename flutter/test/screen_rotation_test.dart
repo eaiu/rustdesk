@@ -87,6 +87,39 @@ void main() {
     expect(calls, hasLength(4));
   });
 
+  test('setMode after dispose is a no-op and platform errors are caught',
+      () async {
+    final calls = <List<DeviceOrientation>>[];
+    final controller = MobileScreenRotationController(
+      setPreferredOrientations: (orientations) async => calls.add(orientations),
+    );
+    await controller.setMode(MobileScreenOrientationMode.landscapeLeft);
+    await controller.restore();
+    controller.dispose();
+
+    await controller.setMode(MobileScreenOrientationMode.landscapeRight);
+    await controller.toggle(Orientation.portrait);
+    expect(controller.mode, MobileScreenOrientationMode.auto);
+    expect(calls, const [
+      [DeviceOrientation.landscapeLeft],
+      <DeviceOrientation>[],
+    ]);
+
+    var attempts = 0;
+    final failing = MobileScreenRotationController(
+      setPreferredOrientations: (_) async {
+        attempts++;
+        throw PlatformException(code: 'unavailable');
+      },
+    );
+    addTearDown(failing.dispose);
+
+    await failing.setMode(MobileScreenOrientationMode.landscapeLeft);
+    await failing.restore();
+    expect(attempts, 2);
+    expect(failing.mode, MobileScreenOrientationMode.auto);
+  });
+
   testWidgets(
       'BottomAppBar with rotate button fits 360px portrait, toggles on tap, and opens 4-mode sheet on long-press',
       (tester) async {
