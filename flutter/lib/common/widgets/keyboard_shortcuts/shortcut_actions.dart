@@ -1,3 +1,4 @@
+import '../../session_hud/command_registry.dart';
 import 'shortcut_constants.dart';
 import 'shortcut_utils.dart';
 
@@ -38,149 +39,11 @@ class KeyboardShortcutActionGroup {
 }
 
 /// Canonical action group definitions used by both the desktop and mobile
-/// configuration pages. The order of groups, subgroups, and entries here
-/// is the order the user sees in the UI, and mirrors the corresponding
-/// toolbar submenu (`_DisplayMenu` / `_KeyboardMenu` in
-/// `desktop/widgets/remote_toolbar.dart`) child order — modulo entries
-/// without shortcut counterparts (e.g. `_screenAdjustor.adjustWindow`,
-/// `scrollStyle`, `_ResolutionsMenu`, `localKeyboardType`).
-final List<KeyboardShortcutActionGroup> kKeyboardShortcutActionGroups = [
-  KeyboardShortcutActionGroup('Monitor', [
-    KeyboardShortcutActionEntry(
-        kShortcutActionSwitchDisplayNext, 'Switch to next display'),
-    KeyboardShortcutActionEntry(
-        kShortcutActionSwitchDisplayPrev, 'Switch to previous display'),
-    KeyboardShortcutActionEntry(
-        kShortcutActionSwitchDisplayAll, 'All monitors'),
-  ]),
-  KeyboardShortcutActionGroup('Control Actions', [
-    KeyboardShortcutActionEntry(
-        kShortcutActionSendClipboardKeystrokes, 'Send clipboard keystrokes'),
-    KeyboardShortcutActionEntry(kShortcutActionResetCanvas, 'Reset canvas'),
-    KeyboardShortcutActionEntry(
-        kShortcutActionSendCtrlAltDel, 'Insert Ctrl + Alt + Del'),
-    KeyboardShortcutActionEntry(
-        kShortcutActionRestartRemote, 'Restart remote device'),
-    KeyboardShortcutActionEntry(kShortcutActionInsertLock, 'Insert Lock'),
-    KeyboardShortcutActionEntry(
-        kShortcutActionToggleBlockInput, 'Block user input'),
-    KeyboardShortcutActionEntry(kShortcutActionSwitchSides, 'Switch Sides'),
-    KeyboardShortcutActionEntry(kShortcutActionRefresh, 'Refresh'),
-    KeyboardShortcutActionEntry(
-        kShortcutActionToggleRecording, 'Toggle session recording'),
-    KeyboardShortcutActionEntry(kShortcutActionScreenshot, 'Take screenshot'),
-  ]),
-  // Display: subgroups (View Mode → Image Quality → Codec → Virtual display)
-  // first, then the direct items (cursor toggles + display toggles), then
-  // Privacy mode subgroup last — matching `_DisplayMenu.menuChildrenGetter`
-  // exactly. Rebalancing this order should also rebalance the toolbar.
-  KeyboardShortcutActionGroup('Display', [
-    KeyboardShortcutActionSubgroup('View Mode', [
-      KeyboardShortcutActionEntry(
-          kShortcutActionViewModeOriginal, 'Scale original'),
-      KeyboardShortcutActionEntry(
-          kShortcutActionViewModeAdaptive, 'Scale adaptive'),
-      KeyboardShortcutActionEntry(
-          kShortcutActionViewModeCustom, 'Scale custom'),
-    ]),
-    KeyboardShortcutActionSubgroup('Image Quality', [
-      KeyboardShortcutActionEntry(
-          kShortcutActionImageQualityBest, 'Good image quality'),
-      KeyboardShortcutActionEntry(
-          kShortcutActionImageQualityBalanced, 'Balanced'),
-      KeyboardShortcutActionEntry(
-          kShortcutActionImageQualityLow, 'Optimize reaction time'),
-    ]),
-    KeyboardShortcutActionSubgroup('Codec', [
-      KeyboardShortcutActionEntry(kShortcutActionCodecAuto, 'Auto'),
-      KeyboardShortcutActionEntry(kShortcutActionCodecVp8, 'VP8'),
-      KeyboardShortcutActionEntry(kShortcutActionCodecVp9, 'VP9'),
-      KeyboardShortcutActionEntry(kShortcutActionCodecAv1, 'AV1'),
-      KeyboardShortcutActionEntry(kShortcutActionCodecH264, 'H264'),
-      KeyboardShortcutActionEntry(kShortcutActionCodecH265, 'H265'),
-    ]),
-    KeyboardShortcutActionSubgroup('Virtual display', [
-      KeyboardShortcutActionEntry(
-          kShortcutActionPlugOutAllVirtualDisplays, 'Plug out all'),
-    ]),
-    // Direct items: cursorToggles + display toggles, in toolbar order.
-    KeyboardShortcutActionEntry(
-        kShortcutActionToggleShowRemoteCursor, 'Show remote cursor'),
-    KeyboardShortcutActionEntry(
-        kShortcutActionToggleFollowRemoteCursor, 'Follow remote cursor'),
-    KeyboardShortcutActionEntry(
-        kShortcutActionToggleFollowRemoteWindow, 'Follow remote window focus'),
-    KeyboardShortcutActionEntry(
-        kShortcutActionToggleZoomCursor, 'Zoom cursor'),
-    KeyboardShortcutActionEntry(
-        kShortcutActionToggleQualityMonitor, 'Show quality monitor'),
-    KeyboardShortcutActionEntry(kShortcutActionToggleMute, 'Mute'),
-    KeyboardShortcutActionEntry(
-        kShortcutActionToggleEnableFileCopyPaste, 'Enable file copy and paste'),
-    KeyboardShortcutActionEntry(
-        kShortcutActionToggleDisableClipboard, 'Disable clipboard'),
-    KeyboardShortcutActionEntry(
-        kShortcutActionToggleLockAfterSessionEnd, 'Lock after session end'),
-    KeyboardShortcutActionEntry(
-        kShortcutActionToggleTrueColor, 'True color (4:4:4)'),
-    // Privacy mode at the bottom — mirrors `_DisplayMenu` where it's the
-    // last submenu added (line ~1023 of remote_toolbar.dart, after toggles).
-    KeyboardShortcutActionSubgroup('Privacy mode', [
-      // Reuse toolbar's existing impl-name i18n keys. The handler at
-      // runtime matches `privacy_mode_impl_mag_tip` /
-      // `privacy_mode_impl_virtual_display_tip` against the peer's
-      // advertised impls — same logic the toolbar's `toolbarPrivacyMode`
-      // submenu uses.
-      KeyboardShortcutActionEntry(
-          kShortcutActionPrivacyMode1, 'privacy_mode_impl_mag_tip'),
-      KeyboardShortcutActionEntry(
-          kShortcutActionPrivacyMode2, 'privacy_mode_impl_virtual_display_tip'),
-    ]),
-  ]),
-  // Keyboard: Keyboard mode subgroup first, then direct items
-  // (inputSource → viewMode → showMyCursor → toolbarKeyboardToggles),
-  // matching `_KeyboardMenu.menuChildrenGetter`.
-  KeyboardShortcutActionGroup('Keyboard', [
-    KeyboardShortcutActionSubgroup('Keyboard mode', [
-      KeyboardShortcutActionEntry(
-          kShortcutActionKeyboardModeLegacy, 'Legacy mode'),
-      KeyboardShortcutActionEntry(kShortcutActionKeyboardModeMap, 'Map mode'),
-      KeyboardShortcutActionEntry(
-          kShortcutActionKeyboardModeTranslate, 'Translate mode'),
-    ]),
-    KeyboardShortcutActionEntry(kShortcutActionToggleViewOnly, 'View Mode'),
-    KeyboardShortcutActionEntry(
-        kShortcutActionToggleShowMyCursor, 'Show my cursor'),
-    KeyboardShortcutActionEntry(
-        kShortcutActionToggleSwapCtrlCmd, 'Swap control-command key'),
-    KeyboardShortcutActionEntry(
-        kShortcutActionToggleRelativeMouseMode, 'Relative mouse mode'),
-    KeyboardShortcutActionEntry(
-        kShortcutActionToggleReverseMouseWheel, 'Reverse mouse wheel'),
-    KeyboardShortcutActionEntry(
-        kShortcutActionToggleSwapLeftRightMouse, 'swap-left-right-mouse'),
-  ]),
-  KeyboardShortcutActionGroup('Chat', [
-    KeyboardShortcutActionEntry(kShortcutActionToggleChat, 'Text chat'),
-    KeyboardShortcutActionEntry(kShortcutActionToggleVoiceCall, 'Voice call'),
-  ]),
-  // "Other" collects single-icon toolbar buttons that have no dropdown
-  // (Pin, Close), plus actions with no toolbar entry at all (Fullscreen —
-  // driven by callback, not menu; Toggle Toolbar / tab navigation — tab
-  // right-click menu, not toolbar). Combined into one group rather than
-  // several 1-item groups for cleaner visual hierarchy.
-  KeyboardShortcutActionGroup('Other', [
-    KeyboardShortcutActionEntry(kShortcutActionPinToolbar, 'Pin Toolbar'),
-    KeyboardShortcutActionEntry(
-        kShortcutActionToggleFullscreen, 'Toggle fullscreen'),
-    KeyboardShortcutActionEntry(kShortcutActionToggleToolbar, 'Toggle toolbar'),
-    KeyboardShortcutActionEntry(kShortcutActionCloseTab, 'Close tab'),
-    KeyboardShortcutActionEntry(
-        kShortcutActionSwitchTabNext, 'Switch to next tab'),
-    KeyboardShortcutActionEntry(
-        kShortcutActionSwitchTabPrev, 'Switch to previous tab'),
-  ]),
-];
+/// configuration pages, generated directly from the Single-Source
+/// [SessionCommandRegistry] so the HUD, Command Palette, shortcut hints, and
+/// settings page always stay aligned on the same mental-model taxonomy.
+final List<KeyboardShortcutActionGroup> kKeyboardShortcutActionGroups =
+    SessionCommandRegistry.buildShortcutActionGroups();
 
 /// Walk the (filtered or unfiltered) group tree and yield every
 /// [KeyboardShortcutActionEntry], regardless of whether it sits as a direct

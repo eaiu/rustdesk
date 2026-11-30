@@ -14,10 +14,13 @@ import '../../common/widgets/remote_input.dart';
 import '../../common.dart';
 import '../../common/widgets/dialog.dart';
 import '../../common/widgets/toolbar.dart';
+import '../../common/session_hud/capability_store.dart';
+import '../../common/session_hud/command_registry.dart';
+import '../../common/session_hud/hud_widgets.dart';
+import '../../common/widgets/keyboard_shortcuts/display.dart';
 import '../../models/model.dart';
 import '../../models/input_model.dart';
 import '../../models/platform_model.dart';
-import '../../models/shortcut_model.dart';
 import '../../common/shared_state.dart';
 import '../../utils/image.dart';
 import '../widgets/remote_toolbar.dart';
@@ -165,17 +168,18 @@ class _RemotePageState extends State<RemotePage>
           _ffi.ffiModel.pi.platform, _ffi.dialogManager);
       _ffi.recordingModel
           .updateStatus(bind.sessionGetIsRecording(sessionId: _ffi.sessionId));
-      // Seed shortcut action callbacks once the session is ready, so that
-      // global keyboard shortcuts work even if the user never opens the
-      // toolbar menu. The returned list is intentionally discarded — the
-      // side effect of registering callbacks (inside toolbarControls) is
-      // what we want here.
+      // Bind all session shortcut actions directly from the Single-Source
+      // Command Registry and pre-warm capability snapshot for zero-jitter HUD.
       if (mounted) {
-        toolbarControls(context, widget.id, _ffi);
-        registerSessionShortcutActions(_ffi,
-            tabController: widget.tabController,
-            toolbarState: widget.toolbarState);
-        registerToolbarShortcuts(context, widget.id, _ffi);
+        final hudStore = SessionCapabilityStore.obtain(widget.id);
+        unawaited(hudStore.refreshAsync(_ffi, isHudPinned: widget.toolbarState.pin));
+        SessionCommandRegistry.bindToShortcutModel(
+          context: context,
+          id: widget.id,
+          ffi: _ffi,
+          tabController: widget.tabController,
+          toolbarState: widget.toolbarState,
+        );
       }
     });
     _ffi.canvasModel.initializeEdgeScrollFallback(this);
@@ -693,6 +697,7 @@ class _RemotePageState extends State<RemotePage>
           overlays: SystemUiOverlay.values);
     }
     WakelockManager.disable(_uniqueKey);
+    SessionCapabilityStore.release(widget.id);
     await Get.delete<FFI>(tag: widget.id);
     removeSharedStates(widget.id);
   }
@@ -778,10 +783,14 @@ class _RemotePageState extends State<RemotePage>
                       }
                     }(),
               // Use Overlay to enable rebuild every time on menu button click.
-              // Hide toolbar when relative mouse mode is active to prevent
-              // cursor from escaping to toolbar area.
+              // Keep a click-through escape status pill visible during relative
+              // mouse capture so the user always knows how to exit.
               Obx(() => _ffi.inputModel.relativeMouseMode.value
-                  ? const Offstage()
+                  ? HudRelativeMouseEscapePill(
+                      shortcutHint: ShortcutDisplay.formatFor(
+                        kShortcutActionToggleRelativeMouseMode,
+                      ),
+                    )
                   : _ffi.ffiModel.pi.isSet.isTrue
                       ? Overlay(initialEntries: [
                           OverlayEntry(builder: remoteToolbar)

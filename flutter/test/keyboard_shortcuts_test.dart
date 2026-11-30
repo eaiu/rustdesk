@@ -307,11 +307,14 @@ void main() {
       ),
     );
     final titles = groups.map((g) => g.titleKey).toList();
-    // "Other" has nothing but platform-gated entries → dropped entirely.
-    expect(titles, isNot(contains('Other')));
+    // "Window & HUD" and "Tools" have nothing but platform-gated entries → dropped entirely.
+    expect(titles, isNot(contains('Window & HUD')));
+    expect(titles, isNot(contains('Tools')));
     // Parent groups with cross-platform direct items survive.
     expect(titles, contains('Display'));
-    expect(titles, contains('Keyboard'));
+    expect(titles, contains('Input & control'));
+    expect(titles, contains('Shared channels'));
+    expect(titles, contains('Security & power'));
     // The "View Mode" subgroup under Display is gated by includeViewModeShortcut,
     // so it must be absent from Display's surviving children.
     final displayChildren =
