@@ -792,7 +792,38 @@ class _GeneralState extends State<_General> {
       return _Card(title: 'Audio Input Device', children: [child]);
     }
 
-    return AudioInput(builder: builder, isCm: false, isVoiceCall: false);
+    final audioInput =
+        AudioInput(builder: builder, isCm: false, isVoiceCall: false);
+    if (!isMacOS) {
+      return audioInput;
+    }
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        audioInput,
+        _Card(
+          title: 'Local speakers',
+          children: [
+            Tooltip(
+              message: translate('mute-host-during-incoming-sessions-tip'),
+              child: _OptionCheckBox(
+                context,
+                'Mute local speakers during incoming sessions',
+                kOptionAllowMuteHostDuringIncomingSessions,
+              ),
+            ),
+            Tooltip(
+              message: translate('mute-host-during-privacy-mode-tip'),
+              child: _OptionCheckBox(
+                context,
+                'Mute local speakers during privacy mode',
+                kOptionAllowMuteHostDuringPrivacyMode,
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
   }
 
   Widget record(BuildContext context) {

@@ -16,6 +16,7 @@ fn build_windows() {
 #[cfg(target_os = "macos")]
 fn build_mac() {
     let file = "src/platform/macos.mm";
+    let audio_mute_file = "src/platform/macos_audio_mute.mm";
     let mut b = cc::Build::new();
     if let Ok(os_version::OsVersion::MacOS(v)) = os_version::detect() {
         let v = v.version;
@@ -23,8 +24,12 @@ fn build_mac() {
             b.flag("-DNO_InputMonitoringAuthStatus=1");
         }
     }
-    b.flag("-std=c++17").file(file).compile("macos");
+    b.flag("-std=c++17")
+        .file(file)
+        .file(audio_mute_file)
+        .compile("macos");
     println!("cargo:rerun-if-changed={}", file);
+    println!("cargo:rerun-if-changed={}", audio_mute_file);
 }
 
 #[cfg(all(windows, feature = "inline"))]
@@ -102,6 +107,8 @@ fn main() {
         #[cfg(target_os = "macos")]
         build_mac();
         println!("cargo:rustc-link-lib=framework=ApplicationServices");
+        println!("cargo:rustc-link-lib=framework=CoreAudio");
+        println!("cargo:rustc-link-lib=framework=AudioToolbox");
     }
     if target_os == "android" {
         build_android_ifaddrs();

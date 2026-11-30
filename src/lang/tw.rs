@@ -852,5 +852,10 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Portrait", "直向"),
         ("Landscape (left)", "橫向（左）"),
         ("Landscape (right)", "橫向（右）"),
+        ("Local speakers", "本機揚聲器"),
+        ("Mute local speakers during incoming sessions", "在傳入工作階段期間靜音本機揚聲器"),
+        ("mute-host-during-incoming-sessions-tip", "在有傳入遠端工作階段期間自動靜音此 Mac 的本機揚聲器。遠端音訊傳輸不受影響，所有工作階段結束後自動恢復原有的靜音狀態或音量。"),
+        ("Mute local speakers during privacy mode", "在隱私模式期間靜音本機揚聲器"),
+        ("mute-host-during-privacy-mode-tip", "在開啟隱私模式期間自動靜音此 Mac 的本機揚聲器。遠端音訊傳輸不受影響，退出隱私模式後自動恢復原有的靜音狀態或音量。"),
     ].iter().cloned().collect();
 }

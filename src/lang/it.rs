@@ -852,5 +852,10 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Portrait", ""),
         ("Landscape (left)", ""),
         ("Landscape (right)", ""),
+        ("Local speakers", ""),
+        ("Mute local speakers during incoming sessions", ""),
+        ("mute-host-during-incoming-sessions-tip", ""),
+        ("Mute local speakers during privacy mode", ""),
+        ("mute-host-during-privacy-mode-tip", ""),
    ].iter().cloned().collect();
 }

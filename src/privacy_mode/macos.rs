@@ -286,6 +286,7 @@ impl PrivacyMode for PrivacyModeImpl {
         (self.set_native_privacy_mode)(false);
         (self.clear_excluded_windows)();
         self.conn_id = INVALID_PRIVACY_MODE_CONN_ID;
+        crate::platform::set_host_speaker_mute_privacy_active(false);
     }
 
     fn turn_on_privacy(&mut self, conn_id: i32) -> ResultType<bool> {
@@ -299,6 +300,7 @@ impl PrivacyMode for PrivacyModeImpl {
             return Err(anyhow!("Failed to turn on privacy mode"));
         }
         self.conn_id = conn_id;
+        crate::platform::set_host_speaker_mute_privacy_active(true);
         Ok(true)
     }
 
@@ -309,7 +311,9 @@ impl PrivacyMode for PrivacyModeImpl {
     ) -> ResultType<()> {
         self.check_off_conn_id(conn_id)?;
         let prev_conn_id = self.conn_id;
-        if !(self.set_native_privacy_mode)(false) {
+        let success = (self.set_native_privacy_mode)(false);
+        crate::platform::set_host_speaker_mute_privacy_active(false);
+        if !success {
             return Err(anyhow!("Failed to turn off privacy mode"));
         }
         (self.clear_excluded_windows)();

@@ -852,5 +852,10 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Portrait", "竖屏"),
         ("Landscape (left)", "横屏（左）"),
         ("Landscape (right)", "横屏（右）"),
+        ("Local speakers", "本地扬声器"),
+        ("Mute local speakers during incoming sessions", "在传入会话期间静音本地扬声器"),
+        ("mute-host-during-incoming-sessions-tip", "在有传入远程会话期间自动静音此 Mac 的本地扬声器。远程音频传输不受影响，所有会话结束后自动恢复原有的静音状态或音量。"),
+        ("Mute local speakers during privacy mode", "在隐私模式期间静音本地扬声器"),
+        ("mute-host-during-privacy-mode-tip", "在开启隐私模式期间自动静音此 Mac 的本地扬声器。远程音频传输不受影响，退出隐私模式后自动恢复原有的静音状态或音量。"),
     ].iter().cloned().collect();
 }

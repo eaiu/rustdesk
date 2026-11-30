@@ -6949,6 +6949,8 @@ extern "C" fn connection_shutdown_hook() {
     {
         *WALLPAPER_REMOVER.lock().unwrap() = None;
     }
+    #[cfg(target_os = "macos")]
+    crate::platform::restore_host_speaker_mute_silent();
 }
 
 #[cfg(target_os = "macos")]
@@ -7135,6 +7137,15 @@ mod raii {
                 .lock()
                 .unwrap()
                 .send((conn_count, remote_count)));
+            #[cfg(target_os = "macos")]
+            crate::platform::sync_host_speaker_mute_incoming_sessions(|| {
+                AUTHED_CONNS
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|c| c.conn_type == AuthConnType::Remote)
+                    .count()
+            });
         }
 
         pub fn check_wake_lock_on_setting_changed() {

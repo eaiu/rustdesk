@@ -115,6 +115,10 @@ const String kOptionEnableRemotePrinter = "enable-remote-printer";
 const String kOptionEnableClipboard = "enable-clipboard";
 const String kOptionEnableFileTransfer = "enable-file-transfer";
 const String kOptionEnableAudio = "enable-audio";
+const String kOptionAllowMuteHostDuringIncomingSessions =
+    "allow-mute-host-during-incoming-sessions";
+const String kOptionAllowMuteHostDuringPrivacyMode =
+    "allow-mute-host-during-privacy-mode";
 const String kOptionEnableCamera = "enable-camera";
 const String kOptionEnableTerminal = "enable-terminal";
 const String kOptionTerminalPersistent = "terminal-persistent";
