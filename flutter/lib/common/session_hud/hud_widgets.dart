@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -278,16 +279,42 @@ class HudActiveBadgesStrip extends StatelessWidget {
 /// captured pointer.
 class HudRelativeMouseEscapePill extends StatelessWidget {
   final String? shortcutHint;
+  final bool? isMacOSOverride;
 
-  const HudRelativeMouseEscapePill({Key? key, this.shortcutHint})
-      : super(key: key);
+  const HudRelativeMouseEscapePill({
+    Key? key,
+    this.shortcutHint,
+    this.isMacOSOverride,
+  }) : super(key: key);
+
+  static String formatExitHint({
+    String? shortcutHint,
+    bool? isMac,
+  }) {
+    final mac = isMac ?? isMacOS;
+    final builtInExit = mac ? 'Cmd+G' : 'Ctrl+Alt';
+    final osSwitch = mac ? 'Cmd+Tab' : 'Alt+Tab';
+    final parts = <String>[];
+    final custom = shortcutHint?.trim();
+    if (custom != null && custom.isNotEmpty) {
+      parts.add(custom);
+    }
+    if (!parts.contains(builtInExit)) {
+      parts.add(builtInExit);
+    }
+    if (!parts.contains(osSwitch)) {
+      parts.add(osSwitch);
+    }
+    return parts.join(' / ');
+  }
 
   @override
   Widget build(BuildContext context) {
     final palette = HudSurfacePalette.of(context);
-    final hint = shortcutHint != null && shortcutHint!.isNotEmpty
-        ? '$shortcutHint / Alt+Tab'
-        : 'Alt+Tab';
+    final hint = formatExitHint(
+      shortcutHint: shortcutHint,
+      isMac: isMacOSOverride,
+    );
     return IgnorePointer(
       child: SafeArea(
         child: Align(
@@ -457,6 +484,7 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
   bool _advancedControlOpen = false;
   bool _resolutionsExpanded = false;
   bool _virtualDisplayExpanded = false;
+  Resolution? _localResolution;
   late final TextEditingController _customWidthCtrl;
   late final TextEditingController _customHeightCtrl;
 
@@ -466,11 +494,50 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
   @override
   void initState() {
     super.initState();
+    _localResolution = _loadLocalResolution();
     final rect = _scaledDisplayRect();
     _customWidthCtrl =
         TextEditingController(text: rect?.width.toInt().toString() ?? '');
     _customHeightCtrl =
         TextEditingController(text: rect?.height.toInt().toString() ?? '');
+  }
+
+  Resolution? _loadLocalResolution() {
+    if (isMobile) return null;
+    try {
+      final mainDisplay = bind.mainGetMainDisplay();
+      if (mainDisplay.isEmpty) return null;
+      final decoded = jsonDecode(mainDisplay);
+      if (decoded is Map && decoded['w'] != null && decoded['h'] != null) {
+        var w = (decoded['w'] as num).toInt();
+        var h = (decoded['h'] as num).toInt();
+        if (isWeb && decoded['scaleFactor'] != null) {
+          final sf = (decoded['scaleFactor'] as num).toDouble();
+          if (sf > 0) {
+            w = (w / sf).toInt();
+            h = (h / sf).toInt();
+          }
+        }
+        if (w > 0 && h > 0) {
+          return Resolution(w, h);
+        }
+      }
+    } catch (e) {
+      debugPrint('Failed to decode main display resolution: $e');
+    }
+    return null;
+  }
+
+  Resolution? _bestFitLocalResolution(SessionCapabilitySnapshot snap) {
+    final local = _localResolution;
+    if (local == null) return null;
+    if (snap.isVirtualDisplayResolution) return local;
+    for (final r in pi.resolutions) {
+      if (r.width == local.width && r.height == local.height) {
+        return r;
+      }
+    }
+    return null;
   }
 
   @override
@@ -1231,8 +1298,8 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
         openMonitorInNewTabOrWindow(index, widget.id, pi);
       } else {
         openMonitorInTheSameTab(index, ffi, pi, updateCursorPos: isMobile);
+        widget.store.applyOptimistic((s) => s.copyWith(currentDisplay: index));
       }
-      widget.store.applyOptimistic((s) => s.copyWith(currentDisplay: index));
     }
 
     Widget spatialCanvas;
@@ -1352,6 +1419,17 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
         : '';
     final display = pi.tryGetDisplayIfNotAllDisplay();
     final resolutions = pi.resolutions;
+    final showOriginalBtn = display != null &&
+        snap.isOriginalResolutionSet &&
+        !snap.isOriginalResolution &&
+        (snap.isVirtualDisplayResolution ||
+            resolutions.any((e) =>
+                e.width == display.originalWidth &&
+                e.height == display.originalHeight));
+    final bestFitLocal = _bestFitLocalResolution(snap);
+    final showFitLocalBtn = bestFitLocal != null &&
+        (bestFitLocal.width != rect?.width.toInt() ||
+            bestFitLocal.height != rect?.height.toInt());
 
     Future<void> changeRes(int w, int h) async {
       if (pi.currentDisplay == kAllDisplayValue) return;
@@ -1362,6 +1440,21 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
         height: h,
       );
       widget.store.syncNow(ffi);
+      final adjustor = widget.contextFactory(dismissAfter: false).screenAdjustor;
+      if (adjustor != null && !isWeb) {
+        Future.delayed(const Duration(seconds: 3), () async {
+          if (ffi.closed) return;
+          final curRect = ffi.ffiModel.rect;
+          if (curRect == null) return;
+          if (w == curRect.width.toInt() && h == curRect.height.toInt()) {
+            if (!await adjustor.isWindowCanBeAdjusted()) return;
+            if (adjustor.isFullscreen) return;
+            if ((await adjustor.isWindowMaximized()) == false) {
+              adjustor.doAdjustWindow();
+            }
+          }
+        });
+      }
     }
 
     return Column(
@@ -1408,20 +1501,36 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
         ),
         if (_resolutionsExpanded) ...[
           const SizedBox(height: 6),
-          if (display != null &&
-              snap.isOriginalResolutionSet &&
-              !snap.isOriginalResolution)
+          if (showOriginalBtn || showFitLocalBtn)
             Padding(
               padding: const EdgeInsets.only(bottom: 6),
-              child: _segmentedChip(
-                palette,
-                label:
-                    '${translate('resolution_original_tip')} ${display.originalWidth}x${display.originalHeight}',
-                selected: false,
-                onTap: snap.viewOnly
-                    ? null
-                    : () => changeRes(
-                        display.originalWidth, display.originalHeight),
+              child: Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  if (showOriginalBtn)
+                    _segmentedChip(
+                      palette,
+                      label:
+                          '${translate('resolution_original_tip')} ${display.originalWidth}x${display.originalHeight}',
+                      selected: false,
+                      onTap: snap.viewOnly
+                          ? null
+                          : () => changeRes(
+                              display.originalWidth, display.originalHeight),
+                    ),
+                  if (showFitLocalBtn)
+                    _segmentedChip(
+                      palette,
+                      label:
+                          '${translate('resolution_fit_local_tip')} ${bestFitLocal.width}x${bestFitLocal.height}',
+                      selected: false,
+                      onTap: snap.viewOnly
+                          ? null
+                          : () => changeRes(
+                              bestFitLocal.width, bestFitLocal.height),
+                    ),
+                ],
               ),
             ),
           if (snap.isVirtualDisplayResolution)
@@ -1429,6 +1538,17 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
               padding: const EdgeInsets.only(bottom: 8),
               child: Row(
                 children: [
+                  Flexible(
+                    child: Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: Text(
+                        translate('resolution_custom_tip'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: palette.mutedFg, fontSize: 11),
+                      ),
+                    ),
+                  ),
                   SizedBox(
                     width: 62,
                     child: TextField(
@@ -1512,6 +1632,9 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
     SessionCapabilitySnapshot snap,
   ) {
     final blockedByPrivacy = snap.privacyModeActive.isNotEmpty;
+    final activeCount = snap.supportsAmyuniIdd
+        ? snap.amyuniVirtualDisplayCount
+        : snap.rustDeskVirtualDisplays.length;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
@@ -1534,6 +1657,17 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
                     ),
                   ),
                 ),
+                if (activeCount > 0) ...[
+                  Text(
+                    '$activeCount',
+                    style: TextStyle(
+                      color: palette.accent,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                ],
                 Icon(
                   _virtualDisplayExpanded
                       ? Icons.keyboard_arrow_up
@@ -1971,7 +2105,7 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
                                 if (isMacOS) ffi.inputModel.enterOrLeave(false);
                                 await ffi.ffiModel.checkDesktopKeyboardMode();
                                 await ffi.inputModel.updateKeyboardMode();
-                                widget.store.syncNow(ffi);
+                                unawaited(widget.store.refreshAsync(ffi));
                               },
                       ),
                   ],
@@ -2281,6 +2415,8 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
     SessionCapabilitySnapshot snap,
   ) {
     final showPrivacySection = snap.isDefaultConn &&
+        (!snap.isPrivacyModeExplicitlyEmpty ||
+            snap.privacyModeActive.isNotEmpty) &&
         (snap.supportsPrivacyModeFeature || snap.privacyModeActive.isNotEmpty) &&
         (snap.keyboardEnabled || snap.privacyModeActive.isNotEmpty);
 
@@ -2386,11 +2522,19 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
 
     if (impls.length <= 1) {
       final disabled = blockedByViewOnly || (!hasPerm && active.isEmpty);
+      final singleImplArg = impls.length == 1 ? impls[0][0] : null;
       return Padding(
         padding: const EdgeInsets.only(bottom: 4),
         child: InkWell(
           borderRadius: BorderRadius.circular(8),
-          onTap: disabled ? null : () => _exec(kShortcutActionPrivacyMode1),
+          onTap: disabled
+              ? null
+              : () => _exec(
+                    active.isNotEmpty
+                        ? kHudCommandExitPrivacyMode
+                        : kShortcutActionPrivacyMode1,
+                    arg: singleImplArg,
+                  ),
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
             decoration: BoxDecoration(
@@ -2439,7 +2583,12 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
                     value: active.isNotEmpty,
                     onChanged: disabled
                         ? null
-                        : (_) => _exec(kShortcutActionPrivacyMode1),
+                        : (_) => _exec(
+                              active.isNotEmpty
+                                  ? kHudCommandExitPrivacyMode
+                                  : kShortcutActionPrivacyMode1,
+                              arg: singleImplArg,
+                            ),
                     materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
                 ),
@@ -2476,17 +2625,18 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
             runSpacing: 6,
             children: [
               for (final impl in impls)
-                if (hasPerm || active == impl[0])
-                  _segmentedChip(
-                    palette,
-                    label: translate(impl[1]),
-                    selected: active == impl[0],
-                    onTap: blockedByViewOnly ||
-                            (!hasPerm && active != impl[0])
-                        ? null
-                        : () => _exec(kShortcutActionPrivacyMode1,
-                            arg: impl[0]),
-                  ),
+                _segmentedChip(
+                  palette,
+                  icon: active == impl[0] ? Icons.check : null,
+                  label: translate(impl[1]),
+                  selected: active == impl[0],
+                  onTap: blockedByViewOnly || (!hasPerm && active != impl[0])
+                      ? null
+                      : () => _exec(
+                            kShortcutActionPrivacyMode1,
+                            arg: impl[0],
+                          ),
+                ),
             ],
           ),
           if (blockedByViewOnly)
@@ -2496,6 +2646,11 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
                 'Unavailable in View Mode',
                 quickFixCommandId: kShortcutActionToggleViewOnly,
               ),
+            )
+          else if (!hasPerm && active.isEmpty)
+            _disabledReasonRow(
+              palette,
+              const CommandDisabled('Disabled by remote permissions'),
             ),
         ],
       ),

@@ -96,6 +96,7 @@ const kHudCommandTrackpadSpeed = 'hud_trackpad_speed';
 const kHudCommandLocalKeyboardType = 'hud_local_keyboard_type';
 const kHudCommandResetWaylandKeyboard = 'hud_reset_wayland_keyboard';
 const kHudCommandTogglePassThrough = 'hud_toggle_pass_through';
+const kHudCommandExitPrivacyMode = 'hud_exit_privacy_mode';
 const kHudCommandDisconnect = 'hud_disconnect';
 const kHudCommandToggleMobileActionsOverlay = 'hud_toggle_mobile_actions';
 const kHudCommandMobileBack = 'hud_mobile_back';
@@ -170,7 +171,7 @@ List<ActiveStatusBadgeDescriptor> computeActiveStatusBadges(
       icon: Icons.visibility_off_outlined,
       labelKey: 'Privacy mode',
       tone: ActiveBadgeTone.privacy,
-      exitCommandId: kShortcutActionPrivacyMode1,
+      exitCommandId: kHudCommandExitPrivacyMode,
     ));
   }
 
@@ -405,6 +406,43 @@ class SessionCommandRegistry {
     return const CommandAvailable();
   }
 
+  static String? _resolvePrivacyImplKey(
+    SessionCapabilitySnapshot snap, {
+    required String targetNameKey,
+    bool allowLegacyFallback = false,
+  }) {
+    for (final e in snap.privacyModeImpls) {
+      if (e.length >= 2 && e[1] == targetNameKey) {
+        return e[0];
+      }
+    }
+    if (allowLegacyFallback &&
+        snap.privacyModeImpls.length == 1 &&
+        snap.privacyModeImpls[0].length >= 2 &&
+        snap.privacyModeImpls[0][1] !=
+            'privacy_mode_impl_virtual_display_tip') {
+      return snap.privacyModeImpls[0][0];
+    }
+    return null;
+  }
+
+  static bool _isPrivacyTargetActive(
+    SessionCapabilitySnapshot snap, {
+    required String targetNameKey,
+    bool allowLegacyFallback = false,
+  }) {
+    if (snap.privacyModeActive.isEmpty) return false;
+    final implKey = _resolvePrivacyImplKey(
+      snap,
+      targetNameKey: targetNameKey,
+      allowLegacyFallback: allowLegacyFallback,
+    );
+    if (implKey != null) {
+      return snap.privacyModeActive == implKey;
+    }
+    return allowLegacyFallback && snap.isLegacyPrivacyMode;
+  }
+
   static CommandAvailability _privacyModeAvailability(
     SessionCapabilitySnapshot snap, {
     required String targetNameKey,
@@ -418,12 +456,23 @@ class SessionCommandRegistry {
     if (!snap.keyboardEnabled && !hasActive) {
       return const CommandHidden();
     }
-    final hasImpl = snap.privacyModeImpls.any((e) => e[1] == targetNameKey);
-    if (!hasImpl && !(allowLegacyFallback && snap.privacyModeImpls.isEmpty)) {
+    if (snap.isPrivacyModeExplicitlyEmpty && !hasActive) {
+      return const CommandHidden();
+    }
+    final implKey = _resolvePrivacyImplKey(
+      snap,
+      targetNameKey: targetNameKey,
+      allowLegacyFallback: allowLegacyFallback,
+    );
+    final allowLegacy = allowLegacyFallback && snap.isLegacyPrivacyMode;
+    if (implKey == null && !allowLegacy) {
       return const CommandHidden();
     }
     if (snap.viewOnly) return _viewOnlyGate(snap);
-    if (!snap.permPrivacyMode && !hasActive) {
+    final isThisImplActive = implKey != null
+        ? snap.privacyModeActive == implKey
+        : hasActive;
+    if (!snap.permPrivacyMode && !isThisImplActive) {
       return const CommandDisabled('Disabled by remote permissions');
     }
     return const CommandAvailable();
@@ -1028,7 +1077,7 @@ class SessionCommandRegistry {
         if (!s.keyboardEnabled || !s.permBlockInput) {
           return const CommandDisabled('Disabled by remote permissions');
         }
-        if (s.viewOnly) return _viewOnlyGate(s);
+        if (s.viewOnly && !s.blockInput) return _viewOnlyGate(s);
         return const CommandAvailable();
       },
       valueSummary: (s) => s.blockInput ? 'ON' : 'OFF',
@@ -1426,7 +1475,13 @@ class SessionCommandRegistry {
         targetNameKey: 'privacy_mode_impl_mag_tip',
         allowLegacyFallback: true,
       ),
-      valueSummary: (s) => s.privacyModeActive.isNotEmpty ? 'ON' : 'OFF',
+      valueSummary: (s) => _isPrivacyTargetActive(
+        s,
+        targetNameKey: 'privacy_mode_impl_mag_tip',
+        allowLegacyFallback: true,
+      )
+          ? 'ON'
+          : 'OFF',
     ),
     SessionCommandDescriptor(
       id: kShortcutActionPrivacyMode2,
@@ -1443,7 +1498,12 @@ class SessionCommandRegistry {
         s,
         targetNameKey: 'privacy_mode_impl_virtual_display_tip',
       ),
-      valueSummary: (s) => s.privacyModeActive.isNotEmpty ? 'ON' : 'OFF',
+      valueSummary: (s) => _isPrivacyTargetActive(
+        s,
+        targetNameKey: 'privacy_mode_impl_virtual_display_tip',
+      )
+          ? 'ON'
+          : 'OFF',
     ),
     SessionCommandDescriptor(
       id: kShortcutActionToggleLockAfterSessionEnd,
@@ -1818,6 +1878,12 @@ class SessionCommandRegistry {
       store.applyOptimistic((s) => s.copyWith(viewStyle: value));
       await bind.sessionSetViewStyle(sessionId: sessionId, value: value);
       await ffi.canvasModel.updateViewStyle();
+      if (ctx.screenAdjustor != null) {
+        final canAdjust = await ctx.screenAdjustor!
+            .isWindowCanBeAdjusted(ctx.context)
+            .catchError((_) => false);
+        store.applyOptimistic((s) => s.copyWith(canAdjustWindow: canAdjust));
+      }
       store.syncNow(ffi);
     }
 
@@ -1859,7 +1925,10 @@ class SessionCommandRegistry {
       store.syncNow(ffi);
     }
 
-    void togglePrivacyImpl(String? preferredNameKey) {
+    void togglePrivacyImpl(
+      String? preferredNameKey, {
+      bool allowSingleFallback = false,
+    }) {
       final privacyModeState = PrivacyModeState.find(id);
       final hasPerm = ffiModel.permissions['privacy_mode'] != false;
       final impls =
@@ -1904,11 +1973,13 @@ class SessionCommandRegistry {
           }
         }
       }
-      if (targetKey == null && privacyModeState.isNotEmpty) {
-        targetKey = privacyModeState.value;
-      }
-      if (targetKey == null && impls.length == 1) {
-        targetKey = (impls[0] as List<dynamic>)[0].toString();
+      if (targetKey == null &&
+          allowSingleFallback &&
+          impls.length == 1 &&
+          impls[0] is List &&
+          (impls[0] as List).length >= 2 &&
+          (impls[0] as List)[1] != 'privacy_mode_impl_virtual_display_tip') {
+        targetKey = (impls[0] as List)[0].toString();
       }
       if (targetKey == null) return;
 
@@ -2131,6 +2202,9 @@ class SessionCommandRegistry {
           return;
         }
         final blockInput = BlockInputState.find(id);
+        if (ffiModel.viewOnly && !blockInput.value) {
+          return;
+        }
         await bind.sessionToggleOption(
           sessionId: sessionId,
           value: '${blockInput.value ? 'un' : ''}block-input',
@@ -2396,11 +2470,34 @@ class SessionCommandRegistry {
       case kShortcutActionPrivacyMode1:
         togglePrivacyImpl(
           arg is String ? null : 'privacy_mode_impl_mag_tip',
+          allowSingleFallback: true,
         );
         store.syncNow(ffi);
         break;
       case kShortcutActionPrivacyMode2:
         togglePrivacyImpl('privacy_mode_impl_virtual_display_tip');
+        store.syncNow(ffi);
+        break;
+      case kHudCommandExitPrivacyMode:
+        final privacyModeState = PrivacyModeState.find(id);
+        if (ffi.connType != ConnType.defaultConn ||
+            ffiModel.viewOnly ||
+            privacyModeState.isEmpty) {
+          return;
+        }
+        final impls =
+            pi.platformAdditions[kPlatformAdditionsSupportedPrivacyModeImpl]
+                as List<dynamic>?;
+        togglePrivacyModeTime = DateTime.now();
+        if (impls == null) {
+          bind.sessionToggleOption(sessionId: sessionId, value: 'privacy-mode');
+        } else {
+          bind.sessionTogglePrivacyMode(
+            sessionId: sessionId,
+            implKey: privacyModeState.value,
+            on: false,
+          );
+        }
         store.syncNow(ffi);
         break;
       case kShortcutActionToggleLockAfterSessionEnd:

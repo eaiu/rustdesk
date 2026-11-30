@@ -47,6 +47,7 @@ class SessionCapabilitySnapshot {
   final bool isMultiUiSession;
   final bool supportsPrivacyModeFeature;
   final List<List<String>> privacyModeImpls;
+  final bool privacyModeImplsAdvertised;
   final bool supportsRustDeskIdd;
   final bool supportsAmyuniIdd;
   final int amyuniVirtualDisplayCount;
@@ -157,6 +158,7 @@ class SessionCapabilitySnapshot {
     this.isMultiUiSession = false,
     this.supportsPrivacyModeFeature = false,
     this.privacyModeImpls = const [],
+    this.privacyModeImplsAdvertised = false,
     this.supportsRustDeskIdd = false,
     this.supportsAmyuniIdd = false,
     this.amyuniVirtualDisplayCount = 0,
@@ -243,6 +245,12 @@ class SessionCapabilitySnapshot {
   });
 
   bool get isDefaultConn => connType == ConnType.defaultConn;
+
+  bool get isPrivacyModeExplicitlyEmpty =>
+      privacyModeImplsAdvertised && privacyModeImpls.isEmpty;
+
+  bool get isLegacyPrivacyMode =>
+      !privacyModeImplsAdvertised && privacyModeImpls.isEmpty;
 
   bool get hasAlternativeCodecs =>
       codecVp8Supported ||
@@ -358,6 +366,7 @@ class SessionCapabilitySnapshot {
       isMultiUiSession: isMultiUiSession,
       supportsPrivacyModeFeature: supportsPrivacyModeFeature,
       privacyModeImpls: privacyModeImpls,
+      privacyModeImplsAdvertised: privacyModeImplsAdvertised,
       supportsRustDeskIdd: supportsRustDeskIdd,
       supportsAmyuniIdd: supportsAmyuniIdd,
       amyuniVirtualDisplayCount: amyuniVirtualDisplayCount,
@@ -531,6 +540,7 @@ class SessionCapabilityStore {
     _cachedImageQuality = next.imageQuality;
     _cachedCodecPref = next.codecPreference;
     _cachedKeyboardMode = next.keyboardMode;
+    _cachedCanAdjustWindow = next.canAdjustWindow;
     snapshot.value = next;
   }
 
@@ -690,6 +700,7 @@ class SessionCapabilityStore {
       isMultiUiSession: isMultiUi,
       supportsPrivacyModeFeature: pi.features.privacyMode,
       privacyModeImpls: privacyImpls,
+      privacyModeImplsAdvertised: rawPrivacyImpls is List,
       supportsRustDeskIdd: pi.isRustDeskIdd,
       supportsAmyuniIdd: pi.isAmyuniIdd,
       amyuniVirtualDisplayCount: pi.amyuniVirtualDisplayCount,
