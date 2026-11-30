@@ -857,5 +857,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("mute-host-during-incoming-sessions-tip", "在有传入远程会话期间自动静音此 Mac 的本地扬声器。远程音频传输不受影响，所有会话结束后自动恢复原有的静音状态或音量。"),
         ("Mute local speakers during privacy mode", "在隐私模式期间静音本地扬声器"),
         ("mute-host-during-privacy-mode-tip", "在开启隐私模式期间自动静音此 Mac 的本地扬声器。远程音频传输不受影响，退出隐私模式后自动恢复原有的静音状态或音量。"),
+        ("ICE servers", "ICE 服务器"),
+        ("ice-servers-tip", "以逗号分隔的 STUN/TURN 地址，例如 stun:host:3478 或 turn://user:pass@host:3478。留空则使用内置默认服务器。"),
+        ("Invalid ICE server URL", "无效的 ICE 服务器地址"),
     ].iter().cloned().collect();
 }

@@ -857,5 +857,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("mute-host-during-incoming-sessions-tip", ""),
         ("Mute local speakers during privacy mode", ""),
         ("mute-host-during-privacy-mode-tip", ""),
+        ("ICE servers", ""),
+        ("ice-servers-tip", ""),
+        ("Invalid ICE server URL", ""),
     ].iter().cloned().collect();
 }
