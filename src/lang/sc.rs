@@ -830,5 +830,9 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("drm-capture-tip", ""),
         ("wayland-drm-tip", ""),
         ("login-wayland-drm-tip", ""),
+        ("Rotate screen", ""),
+        ("Portrait", ""),
+        ("Landscape (left)", ""),
+        ("Landscape (right)", ""),
     ].iter().cloned().collect();
 }
