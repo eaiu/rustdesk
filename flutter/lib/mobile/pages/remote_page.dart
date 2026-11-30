@@ -46,6 +46,26 @@ void _disableAndroidSoftKeyboard({bool? isKeyboardVisible}) {
   }
 }
 
+bool shouldMobileFocusHiddenSoftKeyboard({
+  required bool showEdit,
+  required bool hasActiveDialog,
+  required bool hudAllowsSoftKeyboard,
+}) =>
+    showEdit && !hasActiveDialog && !hudAllowsSoftKeyboard;
+
+bool shouldMobileDisableAndroidSoftKeyboardOnHide({
+  required bool openingSoftKeyboard,
+  required bool hasChatOverlay,
+  required bool hasActiveDialog,
+  required bool hudAllowsSoftKeyboard,
+  required bool peerReady,
+}) =>
+    !openingSoftKeyboard &&
+    !hasChatOverlay &&
+    !hasActiveDialog &&
+    !hudAllowsSoftKeyboard &&
+    peerReady;
+
 bool handleMobileLocalKeyEvent(KeyEvent event,
     {required bool remoteFocused, required InputModel inputModel}) {
   if (event is KeyUpEvent && inputModel.isViewOnly) {
@@ -109,8 +129,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   final FocusNode _mobileFocusNode = FocusNode();
   final FocusNode _physicalFocusNode = FocusNode();
   var _showEdit = false; // use soft keyboard
+  bool _openingSoftKeyboard = false;
+  bool _hudAllowsSoftKeyboard = false;
 
   Worker? _waylandKeyboardGateWorker;
+  Worker? _dialogWorker;
   bool _waylandKeyboardGateInitialized = false;
 
   InputModel get inputModel => gFFI.inputModel;
@@ -207,6 +230,22 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         _initWaylandKeyboardGateIfNeeded();
       }
     });
+    _dialogWorker = ever(gFFI.dialogManager.activeDialogCount, (int count) {
+      if (count > 0) {
+        _dismissHiddenSoftKeyboardForDialog();
+      } else if (mounted &&
+          shouldMobileDisableAndroidSoftKeyboardOnHide(
+            openingSoftKeyboard: _openingSoftKeyboard,
+            hasChatOverlay: gFFI.chatModel.chatWindowOverlayEntry != null,
+            hasActiveDialog: false,
+            hudAllowsSoftKeyboard: _hudAllowsSoftKeyboard,
+            peerReady: gFFI.ffiModel.pi.version.isNotEmpty,
+          ) &&
+          !_showEdit) {
+        _disableAndroidSoftKeyboard(
+            isKeyboardVisible: keyboardVisibilityController.isVisible);
+      }
+    });
     if (gFFI.ffiModel.pi.isSet.value) {
       _initWaylandKeyboardGateIfNeeded();
     }
@@ -240,6 +279,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     _physicalFocusNode.dispose();
     clearWaylandKeyboardPromptSuppressedForConnection(sessionId.toString());
     _waylandKeyboardGateWorker?.dispose();
+    _dialogWorker?.dispose();
     inputModel.keyboardInputAllowed = true;
     await gFFI.close();
     _timer?.cancel();
@@ -305,11 +345,65 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     inputModel.keyboardInputAllowed = false;
 
     // Ensure soft keyboard is not active before user confirms.
+    _timer?.cancel();
+    _timer = null;
+    _openingSoftKeyboard = false;
     _showEdit = false;
     gFFI.invokeMethod("enable_soft_keyboard", false);
     _mobileFocusNode.unfocus();
     _physicalFocusNode.requestFocus();
     setState(() {});
+  }
+
+  void _dismissHiddenSoftKeyboardForDialog() {
+    _timer?.cancel();
+    _timer = null;
+    _openingSoftKeyboard = false;
+    final hadEdit = _showEdit;
+    _showEdit = false;
+    _mobileFocusNode.unfocus();
+    if (hadEdit && mounted) {
+      setState(() {});
+    }
+  }
+
+  void _prepareHudOverlayInteraction({bool allowSoftKeyboard = false}) {
+    _timer?.cancel();
+    _timer = null;
+    _openingSoftKeyboard = false;
+    _hudAllowsSoftKeyboard = allowSoftKeyboard;
+    final hadEdit = _showEdit;
+    _showEdit = false;
+    _mobileFocusNode.unfocus();
+    if (allowSoftKeyboard) {
+      if (isAndroid) {
+        gFFI.invokeMethod("enable_soft_keyboard", true);
+      }
+    } else if (hadEdit &&
+        !gFFI.dialogManager.hasActiveDialog &&
+        gFFI.chatModel.chatWindowOverlayEntry == null &&
+        gFFI.ffiModel.pi.version.isNotEmpty) {
+      _disableAndroidSoftKeyboard();
+    }
+    if (hadEdit && mounted) {
+      setState(() {});
+    }
+  }
+
+  void _onHudOverlayClosed() {
+    if (!_hudAllowsSoftKeyboard) return;
+    _hudAllowsSoftKeyboard = false;
+    if (shouldMobileDisableAndroidSoftKeyboardOnHide(
+          openingSoftKeyboard: _openingSoftKeyboard,
+          hasChatOverlay: gFFI.chatModel.chatWindowOverlayEntry != null,
+          hasActiveDialog: gFFI.dialogManager.hasActiveDialog,
+          hudAllowsSoftKeyboard: false,
+          peerReady: gFFI.ffiModel.pi.version.isNotEmpty,
+        ) &&
+        !_showEdit) {
+      _disableAndroidSoftKeyboard(
+          isKeyboardVisible: keyboardVisibilityController.isVisible);
+    }
   }
 
   // to-do: It should be better to use transparent color instead of the bgColor.
@@ -327,10 +421,22 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   void onSoftKeyboardChanged(bool visible) {
     if (!visible) {
+      if (_openingSoftKeyboard) {
+        return;
+      }
+      _timer?.cancel();
+      _timer = null;
+      _showEdit = false;
+      _mobileFocusNode.unfocus();
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
       // [pi.version.isNotEmpty] -> check ready or not, avoid login without soft-keyboard
-      if (gFFI.chatModel.chatWindowOverlayEntry == null &&
-          gFFI.ffiModel.pi.version.isNotEmpty) {
+      if (shouldMobileDisableAndroidSoftKeyboardOnHide(
+        openingSoftKeyboard: false,
+        hasChatOverlay: gFFI.chatModel.chatWindowOverlayEntry != null,
+        hasActiveDialog: gFFI.dialogManager.hasActiveDialog,
+        hudAllowsSoftKeyboard: _hudAllowsSoftKeyboard,
+        peerReady: gFFI.ffiModel.pi.version.isNotEmpty,
+      )) {
         gFFI.invokeMethod("enable_soft_keyboard", false);
       }
 
@@ -340,10 +446,16 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       if (isIOS) {
         _iosKeyboardWorkaroundTimer?.cancel();
         _iosKeyboardWorkaroundTimer = Timer(Duration(milliseconds: 100), () {
-          if (!mounted || gFFI.chatModel.inputNode.hasFocus) return;
+          if (!mounted ||
+              gFFI.chatModel.inputNode.hasFocus ||
+              gFFI.dialogManager.hasActiveDialog ||
+              _hudAllowsSoftKeyboard) return;
           _physicalFocusNode.unfocus();
           _iosKeyboardWorkaroundTimer = Timer(Duration(milliseconds: 50), () {
-            if (!mounted || gFFI.chatModel.inputNode.hasFocus) return;
+            if (!mounted ||
+                gFFI.chatModel.inputNode.hasFocus ||
+                gFFI.dialogManager.hasActiveDialog ||
+                _hudAllowsSoftKeyboard) return;
             _physicalFocusNode.requestFocus();
           });
         });
@@ -352,11 +464,25 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       _iosKeyboardWorkaroundTimer?.cancel();
       _iosKeyboardWorkaroundTimer = null;
       _timer?.cancel();
-      _timer = Timer(kMobileDelaySoftKeyboardFocus, () {
-        SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
-            overlays: SystemUiOverlay.values);
-        _mobileFocusNode.requestFocus();
-      });
+      if (shouldMobileFocusHiddenSoftKeyboard(
+        showEdit: _showEdit,
+        hasActiveDialog: gFFI.dialogManager.hasActiveDialog,
+        hudAllowsSoftKeyboard: _hudAllowsSoftKeyboard,
+      )) {
+        _timer = Timer(kMobileDelaySoftKeyboardFocus, () {
+          if (!mounted ||
+              !shouldMobileFocusHiddenSoftKeyboard(
+                showEdit: _showEdit,
+                hasActiveDialog: gFFI.dialogManager.hasActiveDialog,
+                hudAllowsSoftKeyboard: _hudAllowsSoftKeyboard,
+              )) {
+            return;
+          }
+          SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
+              overlays: SystemUiOverlay.values);
+          _mobileFocusNode.requestFocus();
+        });
+      }
     }
     // update for Scaffold
     setState(() {});
@@ -411,17 +537,34 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   void _openKeyboardUnlocked() {
     inputModel.keyboardInputAllowed = true;
+    _openingSoftKeyboard = true;
+    _hudAllowsSoftKeyboard = false;
     gFFI.invokeMethod("enable_soft_keyboard", true);
     // refill first, so that the sentinel trick can work
     _softKeyboardInput.refill();
     setState(() => _showEdit = false);
     _timer?.cancel();
     _timer = Timer(kMobileDelaySoftKeyboard, () {
+      if (!mounted ||
+          !_openingSoftKeyboard ||
+          gFFI.dialogManager.hasActiveDialog) {
+        _openingSoftKeyboard = false;
+        return;
+      }
       // show now, and sleep a while to requestFocus to
       // make sure edit ready, so that keyboard won't show/hide/show/hide happen
       setState(() => _showEdit = true);
       _timer?.cancel();
       _timer = Timer(kMobileDelaySoftKeyboardFocus, () {
+        _openingSoftKeyboard = false;
+        if (!mounted ||
+            !shouldMobileFocusHiddenSoftKeyboard(
+              showEdit: _showEdit,
+              hasActiveDialog: gFFI.dialogManager.hasActiveDialog,
+              hudAllowsSoftKeyboard: _hudAllowsSoftKeyboard,
+            )) {
+          return;
+        }
         SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
             overlays: SystemUiOverlay.values);
         _mobileFocusNode.requestFocus();
@@ -435,6 +578,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   void _closeKeyboardOrGestureHelp(bool keyboardIsVisible) {
     setState(() {
       if (keyboardIsVisible) {
+        _timer?.cancel();
+        _timer = null;
+        _openingSoftKeyboard = false;
         _showEdit = false;
         gFFI.invokeMethod("enable_soft_keyboard", false);
         _mobileFocusNode.unfocus();
@@ -555,6 +701,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                   }
                 },
                 onRequestDisconnect: () => clientClose(sessionId, gFFI),
+                onPrepareOverlayInteraction: _prepareHudOverlayInteraction,
+                onOverlayInteractionClosed: _onHudOverlayClosed,
               ),
             ],
           )),

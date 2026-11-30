@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/session_hud/capability_store.dart';
 import 'package:flutter_hbb/common/session_hud/command_registry.dart';
 import 'package:flutter_hbb/common/session_hud/hud_visibility.dart';
@@ -8,6 +9,10 @@ import 'package:flutter_hbb/common/session_hud/hud_widgets.dart';
 import 'package:flutter_hbb/common/widgets/keyboard_shortcuts/shortcut_actions.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/generated_bridge.dart';
+import 'package:flutter_hbb/mobile/pages/remote_page.dart'
+    show
+        shouldMobileDisableAndroidSoftKeyboardOnHide,
+        shouldMobileFocusHiddenSoftKeyboard;
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_hbb/models/model.dart' show ConnType;
 import 'package:flutter_hbb/models/platform_model.dart';
@@ -368,6 +373,123 @@ void main() {
       await tester.pump();
       expect(closed, isTrue);
       store.dispose();
+    });
+  });
+
+  group('Mobile soft keyboard & overlay dialog coordination', () {
+    test('prevents hidden editor focus steal while a dialog or palette is open',
+        () {
+      expect(
+        shouldMobileFocusHiddenSoftKeyboard(
+          showEdit: true,
+          hasActiveDialog: false,
+          hudAllowsSoftKeyboard: false,
+        ),
+        isTrue,
+      );
+      expect(
+        shouldMobileFocusHiddenSoftKeyboard(
+          showEdit: true,
+          hasActiveDialog: true,
+          hudAllowsSoftKeyboard: false,
+        ),
+        isFalse,
+      );
+      expect(
+        shouldMobileFocusHiddenSoftKeyboard(
+          showEdit: true,
+          hasActiveDialog: false,
+          hudAllowsSoftKeyboard: true,
+        ),
+        isFalse,
+      );
+      expect(
+        shouldMobileFocusHiddenSoftKeyboard(
+          showEdit: false,
+          hasActiveDialog: false,
+          hudAllowsSoftKeyboard: false,
+        ),
+        isFalse,
+      );
+
+      expect(
+        shouldMobileDisableAndroidSoftKeyboardOnHide(
+          openingSoftKeyboard: false,
+          hasChatOverlay: false,
+          hasActiveDialog: false,
+          hudAllowsSoftKeyboard: false,
+          peerReady: true,
+        ),
+        isTrue,
+      );
+      expect(
+        shouldMobileDisableAndroidSoftKeyboardOnHide(
+          openingSoftKeyboard: true,
+          hasChatOverlay: false,
+          hasActiveDialog: false,
+          hudAllowsSoftKeyboard: false,
+          peerReady: true,
+        ),
+        isFalse,
+      );
+      expect(
+        shouldMobileDisableAndroidSoftKeyboardOnHide(
+          openingSoftKeyboard: false,
+          hasChatOverlay: false,
+          hasActiveDialog: true,
+          hudAllowsSoftKeyboard: false,
+          peerReady: true,
+        ),
+        isFalse,
+      );
+    });
+
+    testWidgets('OverlayDialogManager tracks activeDialogCount reactively',
+        (tester) async {
+      final dm = OverlayDialogManager();
+      final state = OverlayKeyState();
+      dm.setOverlayState(state);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Overlay(key: state.key),
+        ),
+      );
+
+      expect(dm.hasActiveDialog, isFalse);
+      expect(dm.activeDialogCount.value, 0);
+
+      dm.show(
+        (setState, close, context) =>
+            const CustomAlertDialog(content: SizedBox.shrink()),
+        tag: 'privacy-msg',
+      );
+      await tester.pumpAndSettle();
+      expect(dm.hasActiveDialog, isTrue);
+      expect(dm.activeDialogCount.value, 1);
+
+      dm.dismissByTag('privacy-msg');
+      await tester.pumpAndSettle();
+      expect(dm.hasActiveDialog, isFalse);
+      expect(dm.activeDialogCount.value, 0);
+
+      dm.show(
+        (setState, close, context) =>
+            const CustomAlertDialog(content: SizedBox.shrink()),
+        tag: 'd1',
+      );
+      dm.show(
+        (setState, close, context) =>
+            const CustomAlertDialog(content: SizedBox.shrink()),
+        tag: 'd2',
+      );
+      await tester.pumpAndSettle();
+      expect(dm.activeDialogCount.value, 2);
+
+      dm.dismissAll();
+      await tester.pumpAndSettle();
+      expect(dm.hasActiveDialog, isFalse);
+      expect(dm.activeDialogCount.value, 0);
     });
   });
 }

@@ -785,8 +785,15 @@ class OverlayKeyState {
 
 class OverlayDialogManager {
   final Map<String, Dialog> _dialogs = {};
+  final RxInt activeDialogCount = 0.obs;
   var _overlayKeyState = OverlayKeyState();
   int _tagCount = 0;
+
+  bool get hasActiveDialog => activeDialogCount.value > 0;
+
+  void _syncActiveDialogCount() {
+    activeDialogCount.value = _dialogs.length;
+  }
 
   OverlayEntry? _mobileActionsOverlayEntry;
   RxBool mobileActionsOverlayVisible = true.obs;
@@ -815,12 +822,14 @@ class OverlayDialogManager {
       BackButtonInterceptor.removeByName(key);
     });
     _dialogs.clear();
+    _syncActiveDialogCount();
   }
 
   void dismissByTag(String tag) {
     _dialogs[tag]?.complete(null);
     _dialogs.remove(tag);
     BackButtonInterceptor.removeByName(tag);
+    _syncActiveDialogCount();
   }
 
   Future<T?> show<T>(DialogBuilder builder,
@@ -847,9 +856,11 @@ class OverlayDialogManager {
 
     final dialog = Dialog<T>();
     _dialogs[dialogTag] = dialog;
+    _syncActiveDialogCount();
 
     close([res]) {
       _dialogs.remove(dialogTag);
+      _syncActiveDialogCount();
       try {
         dialog.complete(res);
       } catch (e) {

@@ -35,7 +35,8 @@ class _MobileBarSlot {
 /// Canvas-First Mobile HUD Control Surface.
 ///
 /// Renders:
-/// - Always-visible top floating active status badges (in both expanded & collapsed states)
+/// - Bottom-anchored active status badges co-located with the HUD (in both
+///   expanded & collapsed states, clear of top QualityMonitor / KeyHelpTools)
 /// - Bottom floating Priority+ capsule (zero horizontal scrolling, >=44dp targets,
 ///   isolated far-right Disconnect button with lightweight confirmation)
 /// - Half-height light-dismiss non-modal drawer leaving the upper remote canvas visible
@@ -56,6 +57,8 @@ class MobileHudOverlay extends StatefulWidget {
   final VoidCallback onOpenTextChat;
   final VoidCallback onRequestRotateSheet;
   final VoidCallback onRequestDisconnect;
+  final void Function({bool allowSoftKeyboard})? onPrepareOverlayInteraction;
+  final VoidCallback? onOverlayInteractionClosed;
 
   const MobileHudOverlay({
     Key? key,
@@ -74,6 +77,8 @@ class MobileHudOverlay extends StatefulWidget {
     required this.onOpenTextChat,
     required this.onRequestRotateSheet,
     required this.onRequestDisconnect,
+    this.onPrepareOverlayInteraction,
+    this.onOverlayInteractionClosed,
   }) : super(key: key);
 
   @override
@@ -122,9 +127,13 @@ class _MobileHudOverlayState extends State<MobileHudOverlay> {
   void didUpdateWidget(covariant MobileHudOverlay oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!widget.expanded && (_openDomain != null || _paletteOpen)) {
+      final wasPaletteOpen = _paletteOpen;
       _openDomain = null;
       _openedViaOverflow = false;
       _paletteOpen = false;
+      if (wasPaletteOpen) {
+        widget.onOverlayInteractionClosed?.call();
+      }
     }
     if (widget.keyboardVisible && _openDomain != null) {
       _openDomain = null;
@@ -152,18 +161,28 @@ class _MobileHudOverlayState extends State<MobileHudOverlay> {
 
   void _dismissSurfaces() {
     if (_openDomain == null && !_paletteOpen) return;
+    final wasPaletteOpen = _paletteOpen;
     setState(() {
       _openDomain = null;
       _openedViaOverflow = false;
       _paletteOpen = false;
     });
+    if (wasPaletteOpen) {
+      widget.onOverlayInteractionClosed?.call();
+    }
   }
 
   void _toggleDomain(CommandDomain domain, {bool viaOverflow = false}) {
     _store.syncNow(widget.ffi);
+    final closing = _openDomain == domain;
+    if (!closing) {
+      widget.onPrepareOverlayInteraction?.call(allowSoftKeyboard: false);
+    } else if (_paletteOpen) {
+      widget.onOverlayInteractionClosed?.call();
+    }
     setState(() {
       _paletteOpen = false;
-      if (_openDomain == domain) {
+      if (closing) {
         _openDomain = null;
         _openedViaOverflow = false;
       } else {
@@ -175,6 +194,7 @@ class _MobileHudOverlayState extends State<MobileHudOverlay> {
 
   void _openPalette() {
     _store.syncNow(widget.ffi);
+    widget.onPrepareOverlayInteraction?.call(allowSoftKeyboard: true);
     setState(() {
       _openDomain = null;
       _openedViaOverflow = false;
@@ -195,6 +215,7 @@ class _MobileHudOverlayState extends State<MobileHudOverlay> {
   }
 
   Future<void> _execBadgeExit(ActiveStatusBadgeDescriptor badge) async {
+    widget.onPrepareOverlayInteraction?.call(allowSoftKeyboard: false);
     await SessionCommandRegistry.execute(
       badge.exitCommandId,
       _buildCommandContext(),
@@ -234,37 +255,23 @@ class _MobileHudOverlayState extends State<MobileHudOverlay> {
                 ),
               ),
 
-            // Always-visible Top Active Status Badges (expanded & collapsed)
-            if (badges.isNotEmpty)
+            // Active Status Badges anchored right above the bottom HUD capsule
+            // when expanded (never colliding with top QualityMonitor / KeyHelpTools).
+            if (badges.isNotEmpty &&
+                widget.expanded &&
+                !widget.keyboardVisible &&
+                !widget.gestureHelpVisible &&
+                _openDomain == null)
               SafeArea(
-                bottom: false,
+                top: false,
                 child: Align(
-                  alignment: Alignment.topCenter,
+                  alignment: Alignment.bottomCenter,
                   child: Padding(
-                    padding: const EdgeInsets.only(top: 8, left: 12, right: 12),
-                    child: Material(
-                      color: Colors.transparent,
-                      elevation: 4,
-                      borderRadius: BorderRadius.circular(999),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 8, vertical: 4),
-                        decoration: BoxDecoration(
-                          color: palette.barBg,
-                          borderRadius: BorderRadius.circular(999),
-                          border: Border.all(
-                            color: palette.warningFg.withOpacity(0.5),
-                            width: 1,
-                          ),
-                        ),
-                        child: HudActiveBadgesStrip(
-                          badges: badges,
-                          compact: false,
-                          maxVisible: isLandscape ? 4 : 2,
-                          onTapBadge: _execBadgeExit,
-                          onTapOverflowCount: _openPalette,
-                        ),
-                      ),
+                    padding: const EdgeInsets.fromLTRB(12, 0, 12, 70),
+                    child: _buildBadgePillSurface(
+                      palette: palette,
+                      badges: badges,
+                      maxVisible: isLandscape ? 4 : 2,
                     ),
                   ),
                 ),
@@ -278,7 +285,7 @@ class _MobileHudOverlayState extends State<MobileHudOverlay> {
             if (widget.keyboardVisible || widget.gestureHelpVisible)
               _buildDismissInputFab(palette)
             else if (!widget.expanded)
-              _buildCollapsedFloatingPill(palette, badges.length)
+              _buildCollapsedFloatingPill(palette, badges, isLandscape)
             else
               _buildBottomFloatingCapsule(
                   context, palette, snap, width, isLandscape),
@@ -319,63 +326,93 @@ class _MobileHudOverlayState extends State<MobileHudOverlay> {
     );
   }
 
+  Widget _buildBadgePillSurface({
+    required HudSurfacePalette palette,
+    required List<ActiveStatusBadgeDescriptor> badges,
+    required int maxVisible,
+  }) {
+    return Material(
+      color: Colors.transparent,
+      elevation: 4,
+      borderRadius: BorderRadius.circular(999),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+        decoration: BoxDecoration(
+          color: palette.barBg,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(
+            color: palette.warningFg.withOpacity(0.5),
+            width: 1,
+          ),
+        ),
+        child: HudActiveBadgesStrip(
+          badges: badges,
+          compact: false,
+          maxVisible: maxVisible,
+          onTapBadge: _execBadgeExit,
+          onTapOverflowCount: _openPalette,
+        ),
+      ),
+    );
+  }
+
   Widget _buildCollapsedFloatingPill(
-      HudSurfacePalette palette, int activeCount) {
+    HudSurfacePalette palette,
+    List<ActiveStatusBadgeDescriptor> badges,
+    bool isLandscape,
+  ) {
     return SafeArea(
       top: false,
       child: Align(
         alignment: Alignment.bottomRight,
         child: Padding(
-          padding: const EdgeInsets.only(right: 14, bottom: 14),
-          child: Material(
-            color: Colors.transparent,
-            elevation: 8,
-            borderRadius: BorderRadius.circular(999),
-            child: InkWell(
-              borderRadius: BorderRadius.circular(999),
-              onTap: widget.onToggleExpanded,
-              child: Container(
-                height: 44,
-                padding: const EdgeInsets.symmetric(horizontal: 14),
-                decoration: BoxDecoration(
-                  color: palette.barBg,
-                  borderRadius: BorderRadius.circular(999),
-                  border: Border.all(
-                    color: activeCount > 0
-                        ? palette.warningFg.withOpacity(0.6)
-                        : palette.border,
-                    width: 1,
+          padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              if (badges.isNotEmpty) ...[
+                Flexible(
+                  child: _buildBadgePillSurface(
+                    palette: palette,
+                    badges: badges,
+                    maxVisible: isLandscape ? 2 : 1,
                   ),
                 ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.tune, size: 18, color: palette.accent),
-                    if (activeCount > 0) ...[
-                      const SizedBox(width: 6),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 6, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: palette.warningBg,
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Text(
-                          '$activeCount',
-                          style: TextStyle(
-                            color: palette.warningFg,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
+                const SizedBox(width: 8),
+              ],
+              Material(
+                color: Colors.transparent,
+                elevation: 8,
+                borderRadius: BorderRadius.circular(999),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(999),
+                  onTap: widget.onToggleExpanded,
+                  child: Container(
+                    height: 44,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    decoration: BoxDecoration(
+                      color: palette.barBg,
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: badges.isNotEmpty
+                            ? palette.warningFg.withOpacity(0.6)
+                            : palette.border,
+                        width: 1,
                       ),
-                    ],
-                    const SizedBox(width: 4),
-                    Icon(Icons.expand_less, size: 18, color: palette.fg),
-                  ],
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.tune, size: 18, color: palette.accent),
+                        const SizedBox(width: 4),
+                        Icon(Icons.expand_less, size: 18, color: palette.fg),
+                      ],
+                    ),
+                  ),
                 ),
               ),
-            ),
+            ],
           ),
         ),
       ),
@@ -534,6 +571,8 @@ class _MobileHudOverlayState extends State<MobileHudOverlay> {
                     danger: true,
                     onTap: () {
                       _dismissSurfaces();
+                      widget.onPrepareOverlayInteraction
+                          ?.call(allowSoftKeyboard: false);
                       widget.onRequestDisconnect();
                     },
                   ),
@@ -572,6 +611,8 @@ class _MobileHudOverlayState extends State<MobileHudOverlay> {
             tooltip: translate('Rotate screen'),
             onTap: () {
               _dismissSurfaces();
+              widget.onPrepareOverlayInteraction
+                  ?.call(allowSoftKeyboard: false);
               widget.onRequestRotateSheet();
             },
           ),
