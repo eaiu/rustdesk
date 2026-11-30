@@ -81,6 +81,7 @@ class _DesktopHudSurfaceState extends State<DesktopHudSurface> {
   final RxBool _multiEdgeEnabled = false.obs;
   final RxBool _dockInitialized = false.obs;
 
+  final GlobalKey _surfaceKey = GlobalKey(debugLabel: 'desktop_hud_surface');
   final GlobalKey _hudRootKey = GlobalKey(debugLabel: 'desktop_hud_root');
   final FocusNode _popoverEscapeFocus =
       FocusNode(debugLabel: 'hud_popover_escape');
@@ -106,6 +107,7 @@ class _DesktopHudSurfaceState extends State<DesktopHudSurface> {
   Worker? _voiceWorker;
   Worker? _fullscreenWorker;
   Worker? _piSetWorker;
+  Worker? _imageOverflowWorker;
 
   PeerInfo get pi => widget.ffi.ffiModel.pi;
   int get windowId => stateGlobal.windowId;
@@ -165,10 +167,15 @@ class _DesktopHudSurfaceState extends State<DesktopHudSurface> {
         ever(BlockInputState.find(widget.id), (_) => _syncSnapshot());
     _voiceWorker =
         ever(widget.ffi.chatModel.voiceCallStatus, (_) => _syncSnapshot());
-    _fullscreenWorker = ever(stateGlobal.fullscreen, (_) => _syncSnapshot());
+    _fullscreenWorker = ever(stateGlobal.fullscreen, (_) {
+      _syncSnapshot();
+      unawaited(_refreshCapabilities());
+    });
     _piSetWorker = ever(pi.isSet, (ready) {
       if (ready) unawaited(_refreshCapabilities());
     });
+    _imageOverflowWorker =
+        ever(widget.ffi.canvasModel.imageOverflow, (_) => _syncSnapshot());
     widget.ffi.ffiModel.addListener(_syncSnapshot);
     widget.ffi.recordingModel.addListener(_syncSnapshot);
     widget.ffi.canvasModel.addListener(_syncSnapshot);
@@ -193,6 +200,7 @@ class _DesktopHudSurfaceState extends State<DesktopHudSurface> {
     _voiceWorker?.dispose();
     _fullscreenWorker?.dispose();
     _piSetWorker?.dispose();
+    _imageOverflowWorker?.dispose();
     widget.ffi.ffiModel.removeListener(_syncSnapshot);
     widget.ffi.recordingModel.removeListener(_syncSnapshot);
     widget.ffi.canvasModel.removeListener(_syncSnapshot);
@@ -310,6 +318,9 @@ class _DesktopHudSurfaceState extends State<DesktopHudSurface> {
     if (_openDomain != null) {
       _autoCollapseTimer?.cancel();
       _popoverEscapeFocus.requestFocus();
+      if (_openDomain == CommandDomain.display) {
+        unawaited(_refreshCapabilities());
+      }
     } else {
       widget.ffi.inputModel.refreshMousePos();
       _scheduleAutoCollapse();
@@ -318,6 +329,7 @@ class _DesktopHudSurfaceState extends State<DesktopHudSurface> {
 
   void _openPalette() {
     _store.syncNow(widget.ffi, isHudPinned: widget.state.pin);
+    unawaited(_refreshCapabilities());
     _autoCollapseTimer?.cancel();
     setState(() {
       _openDomain = null;
@@ -389,14 +401,23 @@ class _DesktopHudSurfaceState extends State<DesktopHudSurface> {
     return bestEdge;
   }
 
+  Offset _toLocalSurfaceOffset(Offset globalPos) {
+    final ro = _surfaceKey.currentContext?.findRenderObject();
+    if (ro is RenderBox && ro.hasSize) {
+      return ro.globalToLocal(globalPos);
+    }
+    return globalPos;
+  }
+
   void _updateDragPreview(Offset globalPos, Size parentSize) {
-    final edge = _nearestEdge(globalPos, parentSize);
+    final localPos = _toLocalSurfaceOffset(globalPos);
+    final edge = _nearestEdge(localPos, parentSize);
     _previewEdge.value = edge;
     final hudSize = _sizeForEdge(edge, _dragHudSize ?? _hudSize.value);
     final horiz = isHorizontalHudEdge(edge);
     final parentExtent = horiz ? parentSize.width : parentSize.height;
     final hudExtent = horiz ? hudSize.width : hudSize.height;
-    final cursorCoord = horiz ? globalPos.dx : globalPos.dy;
+    final cursorCoord = horiz ? localPos.dx : localPos.dy;
     final grab = (_dragLongAxisGrabOffset ?? (hudExtent / 2))
         .clamp(0.0, hudExtent);
     final travel = parentExtent - hudExtent;
@@ -554,6 +575,7 @@ class _DesktopHudSurfaceState extends State<DesktopHudSurface> {
         );
 
         return Stack(
+          key: _surfaceKey,
           fit: StackFit.expand,
           children: [
             // Drag ghost preview
@@ -586,23 +608,29 @@ class _DesktopHudSurfaceState extends State<DesktopHudSurface> {
               }),
             ),
 
-            // Light-dismiss backdrop when a Tier 2 Popover is open
+            // Light-dismiss backdrop when a Tier 2 Popover is open.
+            // Must stay opaque so hover/clicks do not leak to the remote canvas
+            // or steal focus back to RawKeyFocusScope on Windows.
             if (_openDomain != null)
               Positioned.fill(
-                child: Focus(
-                  focusNode: _popoverEscapeFocus,
-                  onKeyEvent: (_, event) {
-                    if (event is KeyDownEvent &&
-                        event.logicalKey == LogicalKeyboardKey.escape) {
-                      _dismissSurfaces();
-                      return KeyEventResult.handled;
-                    }
-                    return KeyEventResult.ignored;
-                  },
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.translucent,
-                    onTap: _dismissSurfaces,
-                    child: const SizedBox.expand(),
+                child: Listener(
+                  onPointerHover: (e) =>
+                      widget.ffi.inputModel.lastMousePos = e.position,
+                  child: Focus(
+                    focusNode: _popoverEscapeFocus,
+                    onKeyEvent: (_, event) {
+                      if (event is KeyDownEvent &&
+                          event.logicalKey == LogicalKeyboardKey.escape) {
+                        _dismissSurfaces();
+                        return KeyEventResult.handled;
+                      }
+                      return KeyEventResult.ignored;
+                    },
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: _dismissSurfaces,
+                      child: const SizedBox.expand(),
+                    ),
                   ),
                 ),
               ),
@@ -842,13 +870,13 @@ class _DesktopHudSurfaceState extends State<DesktopHudSurface> {
     Size parentSize,
   ) {
     final horiz = isHorizontalHudEdge(edge);
-    final isWide = horiz && parentSize.width >= 960;
+    final isWide = horiz && parentSize.width >= 1040;
     final availableAxis =
         (horiz ? parentSize.width : parentSize.height) - 32;
 
     // Build available domain items with explicit Priority+ ranks.
     final candidates = <PriorityHudItem<CommandDomain>>[];
-    final domainItemExtent = isWide ? 78.0 : 34.0;
+    final domainItemExtent = isWide ? 104.0 : 36.0;
     var order = 0;
 
     void addDomain(CommandDomain d, int priority) {
@@ -875,16 +903,20 @@ class _DesktopHudSurfaceState extends State<DesktopHudSurface> {
     final badgesExtent = badges.isEmpty
         ? 0.0
         : (horiz
-            ? math.min(badges.length, 3) * (isWide ? 96.0 : 38.0) + 16.0
-            : math.min(badges.length, 2) * 32.0 + 12.0);
+            ? math.min(badges.length, isWide ? 3 : 2) *
+                    (isWide ? 128.0 : 40.0) +
+                18.0
+            : math.min(badges.length, 2) * 32.0 + 14.0);
     final showQuickMonitor = horiz &&
         snap.displaysCount > 1 &&
         snap.supportsDisplaySwitchNow &&
         parentSize.width >= 680;
-    final fixedChromeExtent = (horiz ? 196.0 : 172.0) +
-        (showQuickMonitor ? 58.0 : 0.0) +
+    final showMinimize = !isMacOS && !isWebDesktop && snap.isFullscreen;
+    final fixedChromeExtent = (horiz ? 230.0 : 186.0) +
+        (showMinimize ? 32.0 : 0.0) +
+        (showQuickMonitor ? 64.0 : 0.0) +
         badgesExtent;
-    final domainBudget = math.max(90.0, availableAxis - fixedChromeExtent);
+    final domainBudget = math.max(44.0, availableAxis - fixedChromeExtent);
 
     final partition = computePriorityOverflow<CommandDomain>(
       items: candidates,
@@ -1254,10 +1286,6 @@ class _DesktopHudSurfaceState extends State<DesktopHudSurface> {
         ? translate('More')
         : translate(SessionCommandRegistry.domainTitleKey(domain));
 
-    final maxH = math.max(220.0, math.min(500.0, parentSize.height - 84.0));
-    final maxW = math.min(360.0, parentSize.width - 24.0);
-    final minW = math.min(288.0, maxW);
-
     final Alignment anchorAlign;
     final EdgeInsets anchorPad;
     switch (edge) {
@@ -1279,93 +1307,113 @@ class _DesktopHudSurfaceState extends State<DesktopHudSurface> {
         break;
     }
 
+    final availW = math.max(0.0, parentSize.width - anchorPad.horizontal);
+    final availH = math.max(0.0, parentSize.height - anchorPad.vertical);
+    final maxW = math.min(360.0, availW);
+    final minW = math.min(288.0, maxW);
+    final maxH = math.min(500.0, availH);
+
     return Align(
       alignment: anchorAlign,
       child: Padding(
         padding: anchorPad,
-        child: Material(
-          color: palette.popoverBg,
-          elevation: 14,
-          borderRadius: BorderRadius.circular(14),
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              minWidth: minW,
-              maxWidth: maxW,
-              maxHeight: maxH,
-            ),
-            child: Container(
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: palette.border, width: 1),
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  // Popover Header
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
-                    child: Row(
-                      children: [
-                        if (_openedViaOverflow &&
-                            domain != CommandDomain.hudChrome)
-                          IconButton(
-                            iconSize: 16,
-                            padding: EdgeInsets.zero,
-                            constraints: const BoxConstraints(
-                                minWidth: 26, minHeight: 26),
-                            onPressed: () =>
-                                _toggleDomain(CommandDomain.hudChrome),
-                            icon: Icon(Icons.arrow_back, color: palette.fg),
-                          ),
-                        Icon(
-                          SessionCommandRegistry.domainIcon(domain),
-                          size: 16,
-                          color: palette.accent,
-                        ),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: palette.fg,
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
+        child: Listener(
+          onPointerHover: (e) =>
+              widget.ffi.inputModel.lastMousePos = e.position,
+          child: Focus(
+            onKeyEvent: (_, event) {
+              if (event is KeyDownEvent &&
+                  event.logicalKey == LogicalKeyboardKey.escape) {
+                _dismissSurfaces();
+                return KeyEventResult.handled;
+              }
+              return KeyEventResult.ignored;
+            },
+            child: Material(
+              color: palette.popoverBg,
+              elevation: 14,
+              borderRadius: BorderRadius.circular(14),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  minWidth: minW,
+                  maxWidth: maxW,
+                  maxHeight: maxH,
+                ),
+                child: Container(
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: palette.border, width: 1),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      // Popover Header
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+                        child: Row(
+                          children: [
+                            if (_openedViaOverflow &&
+                                domain != CommandDomain.hudChrome)
+                              IconButton(
+                                iconSize: 16,
+                                padding: EdgeInsets.zero,
+                                constraints: const BoxConstraints(
+                                    minWidth: 26, minHeight: 26),
+                                onPressed: () =>
+                                    _toggleDomain(CommandDomain.hudChrome),
+                                icon: Icon(Icons.arrow_back, color: palette.fg),
+                              ),
+                            Icon(
+                              SessionCommandRegistry.domainIcon(domain),
+                              size: 16,
+                              color: palette.accent,
                             ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: palette.fg,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                            IconButton(
+                              iconSize: 16,
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(
+                                  minWidth: 26, minHeight: 26),
+                              tooltip: translate('Close'),
+                              onPressed: _dismissSurfaces,
+                              icon: Icon(Icons.close, color: palette.mutedFg),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Divider(height: 1, thickness: 1, color: palette.border),
+                      Flexible(
+                        child: SingleChildScrollView(
+                          padding: const EdgeInsets.all(12),
+                          child: HudDomainPopoverContent(
+                            domain: domain,
+                            id: widget.id,
+                            ffi: widget.ffi,
+                            store: _store,
+                            contextFactory: _buildCommandContext,
+                            overflowDomains: _lastOverflowDomains,
+                            onNavigateDomain: (d) =>
+                                _toggleDomain(d, viaOverflow: true),
+                            onOpenCommandPalette: _openPalette,
                           ),
                         ),
-                        IconButton(
-                          iconSize: 16,
-                          padding: EdgeInsets.zero,
-                          constraints: const BoxConstraints(
-                              minWidth: 26, minHeight: 26),
-                          tooltip: translate('Close'),
-                          onPressed: _dismissSurfaces,
-                          icon: Icon(Icons.close, color: palette.mutedFg),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Divider(height: 1, thickness: 1, color: palette.border),
-                  Flexible(
-                    child: SingleChildScrollView(
-                      padding: const EdgeInsets.all(12),
-                      child: HudDomainPopoverContent(
-                        domain: domain,
-                        id: widget.id,
-                        ffi: widget.ffi,
-                        store: _store,
-                        contextFactory: _buildCommandContext,
-                        overflowDomains: _lastOverflowDomains,
-                        onNavigateDomain: (d) =>
-                            _toggleDomain(d, viaOverflow: true),
-                        onOpenCommandPalette: _openPalette,
                       ),
-                    ),
+                    ],
                   ),
-                ],
+                ),
               ),
             ),
           ),

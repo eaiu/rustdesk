@@ -6,6 +6,7 @@ import 'package:flutter_hbb/common/session_hud/capability_store.dart';
 import 'package:flutter_hbb/common/session_hud/command_registry.dart';
 import 'package:flutter_hbb/common/session_hud/hud_visibility.dart';
 import 'package:flutter_hbb/common/session_hud/hud_widgets.dart';
+import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/widgets/keyboard_shortcuts/shortcut_actions.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/generated_bridge.dart';
@@ -14,10 +15,54 @@ import 'package:flutter_hbb/mobile/pages/remote_page.dart'
         shouldMobileDisableAndroidSoftKeyboardOnHide,
         shouldMobileFocusHiddenSoftKeyboard;
 import 'package:flutter_hbb/models/chat_model.dart';
-import 'package:flutter_hbb/models/model.dart' show ConnType;
+import 'package:flutter_hbb/models/input_model.dart';
+import 'package:flutter_hbb/models/model.dart'
+    show
+        CanvasModel,
+        ConnType,
+        ElevationModel,
+        FFI,
+        FfiModel,
+        QualityMonitorModel,
+        RecordingModel;
 import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:uuid/uuid.dart';
+
+class _HudFakeFFI extends Fake implements FFI {
+  @override
+  bool closed = false;
+  @override
+  final String id;
+  @override
+  final SessionID sessionId = const Uuid().v4obj();
+  @override
+  ConnType connType = ConnType.defaultConn;
+  @override
+  late final FfiModel ffiModel = FfiModel(WeakReference(this));
+  @override
+  late final CanvasModel canvasModel = CanvasModel(WeakReference(this));
+  @override
+  late final ElevationModel elevationModel = ElevationModel(WeakReference(this));
+  @override
+  late final QualityMonitorModel qualityMonitorModel =
+      QualityMonitorModel(WeakReference(this));
+  @override
+  late final RecordingModel recordingModel = RecordingModel(WeakReference(this));
+  @override
+  late final InputModel inputModel = InputModel(WeakReference(this));
+  @override
+  late final ChatModel chatModel = ChatModel(WeakReference(this));
+  @override
+  late final OverlayDialogManager dialogManager = OverlayDialogManager();
+
+  _HudFakeFFI(this.id);
+}
 
 class _HudTestBinding extends Fake implements RustdeskImpl {
+  final List<(String implKey, bool on)> privacyToggleCalls = [];
+  final List<String> optionToggleCalls = [];
+  String mainDisplayJson = '';
+
   @override
   String translate(
           {required String name, required String locale, dynamic hint}) =>
@@ -25,6 +70,93 @@ class _HudTestBinding extends Fake implements RustdeskImpl {
 
   @override
   String mainGetLocalOption({required String key, dynamic hint}) => '';
+
+  @override
+  String mainGetUserDefaultOption({required String key, dynamic hint}) => '';
+
+  @override
+  String mainGetPeerOptionSync(
+          {required String id, required String key, dynamic hint}) =>
+      '';
+
+  @override
+  String mainGetMainDisplay({dynamic hint}) => mainDisplayJson;
+
+  @override
+  String mainSupportedInputSource({dynamic hint}) => '';
+
+  @override
+  String mainGetInputSource({dynamic hint}) => '';
+
+  @override
+  bool mainHasFileClipboard({dynamic hint}) => true;
+
+  @override
+  bool mainCurrentIsWayland({dynamic hint}) => false;
+
+  @override
+  bool isDisableAccount({dynamic hint}) => false;
+
+  @override
+  int peerGetSessionsCount(
+          {required String id, required int connType, dynamic hint}) =>
+      1;
+
+  @override
+  bool sessionIsMultiUiSession({required UuidValue sessionId, dynamic hint}) =>
+      false;
+
+  @override
+  bool sessionIsKeyboardModeSupported(
+          {required UuidValue sessionId,
+          required String mode,
+          dynamic hint}) =>
+      true;
+
+  @override
+  bool sessionGetToggleOptionSync(
+          {required UuidValue sessionId, required String arg, dynamic hint}) =>
+      false;
+
+  @override
+  String? sessionGetCommonSync(
+          {required UuidValue sessionId,
+          required String key,
+          required String param,
+          dynamic hint}) =>
+      '';
+
+  @override
+  String? sessionGetReverseMouseWheelSync(
+          {required UuidValue sessionId, dynamic hint}) =>
+      '';
+
+  @override
+  String? sessionGetDisplaysAsIndividualWindows(
+          {required UuidValue sessionId, dynamic hint}) =>
+      '';
+
+  @override
+  String? sessionGetUseAllMyDisplaysForTheRemoteSession(
+          {required UuidValue sessionId, dynamic hint}) =>
+      '';
+
+  @override
+  Future<void> sessionTogglePrivacyMode(
+      {required UuidValue sessionId,
+      required String implKey,
+      required bool on,
+      dynamic hint}) async {
+    privacyToggleCalls.add((implKey, on));
+  }
+
+  @override
+  Future<void> sessionToggleOption(
+      {required UuidValue sessionId,
+      required String value,
+      dynamic hint}) async {
+    optionToggleCalls.add(value);
+  }
 
   @override
   int versionToNumber({required String v, dynamic hint}) {
@@ -322,13 +454,14 @@ void main() {
       expect(overflowTapped, isTrue);
     });
 
-    testWidgets('HudRelativeMouseEscapePill is IgnorePointer with exit hint',
+    testWidgets('HudRelativeMouseEscapePill is IgnorePointer with OS exit hints',
         (tester) async {
       await tester.pumpWidget(
         const MaterialApp(
           home: Scaffold(
             body: HudRelativeMouseEscapePill(
               shortcutHint: 'Cmd+Option+Shift+R',
+              isMacOSOverride: true,
             ),
           ),
         ),
@@ -337,7 +470,36 @@ void main() {
       expect(find.byType(IgnorePointer), findsWidgets);
       expect(find.byIcon(Icons.gamepad_outlined), findsOneWidget);
       expect(
-        find.textContaining('Cmd+Option+Shift+R / Alt+Tab'),
+        find.textContaining('Cmd+Option+Shift+R / Cmd+G / Cmd+Tab'),
+        findsOneWidget,
+      );
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: HudRelativeMouseEscapePill(
+              isMacOSOverride: false,
+            ),
+          ),
+        ),
+      );
+      expect(
+        find.textContaining('Ctrl+Alt / Alt+Tab'),
+        findsOneWidget,
+      );
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: HudRelativeMouseEscapePill(
+              shortcutHint: 'Ctrl+Alt+Shift+R',
+              isMacOSOverride: false,
+            ),
+          ),
+        ),
+      );
+      expect(
+        find.textContaining('Ctrl+Alt+Shift+R / Ctrl+Alt / Alt+Tab'),
         findsOneWidget,
       );
     });
@@ -490,6 +652,300 @@ void main() {
       await tester.pumpAndSettle();
       expect(dm.hasActiveDialog, isFalse);
       expect(dm.activeDialogCount.value, 0);
+    });
+  });
+
+  group('Windows HUD parity', () {
+    const win11PrivacyImpls = [
+      [kPrivacyModeImplExcludeFromCapture, 'privacy_mode_impl_mag_tip'],
+      ['privacy_mode_impl_virtual_display', 'privacy_mode_impl_virtual_display_tip'],
+    ];
+
+    test('Windows privacy mode descriptors track active impl and permissions independently',
+        () {
+      const mode1Active = SessionCapabilitySnapshot(
+        peerPlatform: kPeerPlatformWindows,
+        supportsPrivacyModeFeature: true,
+        privacyModeImpls: win11PrivacyImpls,
+        privacyModeImplsAdvertised: true,
+        privacyModeActive: kPrivacyModeImplExcludeFromCapture,
+        permPrivacyMode: false,
+      );
+      final mode1 = SessionCommandRegistry.byId(kShortcutActionPrivacyMode1)!;
+      final mode2 = SessionCommandRegistry.byId(kShortcutActionPrivacyMode2)!;
+
+      // Only the active Windows impl reports ON and remains available to turn OFF
+      // when remote privacy_mode permission is revoked.
+      expect(mode1.valueSummary!(mode1Active), 'ON');
+      expect(mode2.valueSummary!(mode1Active), 'OFF');
+      expect(mode1.evaluate(mode1Active), isA<CommandAvailable>());
+      expect(mode2.evaluate(mode1Active), isA<CommandDisabled>());
+
+      const mode2Active = SessionCapabilitySnapshot(
+        peerPlatform: kPeerPlatformWindows,
+        supportsPrivacyModeFeature: true,
+        privacyModeImpls: win11PrivacyImpls,
+        privacyModeImplsAdvertised: true,
+        privacyModeActive: 'privacy_mode_impl_virtual_display',
+        permPrivacyMode: false,
+      );
+      expect(mode1.valueSummary!(mode2Active), 'OFF');
+      expect(mode2.valueSummary!(mode2Active), 'ON');
+      expect(mode1.evaluate(mode2Active), isA<CommandDisabled>());
+      expect(mode2.evaluate(mode2Active), isA<CommandAvailable>());
+
+      // Active status badge uses dedicated exit command for any active Windows impl.
+      for (final activeImpl in const [
+        kPrivacyModeImplExcludeFromCapture,
+        kPrivacyModeImplMag,
+        'privacy_mode_impl_virtual_display',
+      ]) {
+        final badges = computeActiveStatusBadges(
+          SessionCapabilitySnapshot(privacyModeActive: activeImpl),
+        );
+        expect(
+          badges.firstWhere((b) => b.id == 'privacy_mode').exitCommandId,
+          kHudCommandExitPrivacyMode,
+        );
+      }
+
+      // Explicitly empty [] hides privacy mode; legacy absent (unadvertised) falls back.
+      const explicitlyEmpty = SessionCapabilitySnapshot(
+        peerPlatform: kPeerPlatformWindows,
+        supportsPrivacyModeFeature: true,
+        privacyModeImpls: [],
+        privacyModeImplsAdvertised: true,
+      );
+      expect(mode1.evaluate(explicitlyEmpty), isA<CommandHidden>());
+      expect(mode2.evaluate(explicitlyEmpty), isA<CommandHidden>());
+
+      const legacyPeer = SessionCapabilitySnapshot(
+        peerPlatform: kPeerPlatformWindows,
+        supportsPrivacyModeFeature: true,
+        privacyModeImpls: [],
+        privacyModeImplsAdvertised: false,
+      );
+      expect(mode1.evaluate(legacyPeer), isA<CommandAvailable>());
+      expect(mode2.evaluate(legacyPeer), isA<CommandHidden>());
+    });
+
+    test('Windows privacy mode execution switches and exits active impl cleanly',
+        () async {
+      final binding = _HudTestBinding();
+      platformFFI.setBindingForTesting(binding);
+      const peerId = 'win11-privacy-test';
+      initSharedStates(peerId);
+      final ffi = _HudFakeFFI(peerId);
+      final store = SessionCapabilityStore.obtain(peerId);
+      addTearDown(() {
+        SessionCapabilityStore.release(peerId);
+        removeSharedStates(peerId);
+      });
+
+      ffi.ffiModel.pi.platform = kPeerPlatformWindows;
+      ffi.ffiModel.pi.version = '1.5.3';
+      ffi.ffiModel.pi.features.privacyMode = true;
+      ffi.ffiModel.pi.platformAdditions = {
+        kPlatformAdditionsSupportedPrivacyModeImpl: win11PrivacyImpls,
+      };
+
+      final ctx = SessionCommandContext(id: peerId, ffi: ffi, store: store);
+
+      // Mode 1 on Windows 11 turns ON privacy_mode_impl_exclude_from_capture.
+      await SessionCommandRegistry.execute(kShortcutActionPrivacyMode1, ctx);
+      expect(binding.privacyToggleCalls.last,
+          (kPrivacyModeImplExcludeFromCapture, true));
+
+      // Mode 2 switches to privacy_mode_impl_virtual_display.
+      PrivacyModeState.find(peerId).value = kPrivacyModeImplExcludeFromCapture;
+      await SessionCommandRegistry.execute(kShortcutActionPrivacyMode2, ctx);
+      expect(binding.privacyToggleCalls.last,
+          ('privacy_mode_impl_virtual_display', true));
+
+      // Active status badge exit turns OFF Mode 2 even if permission was revoked.
+      PrivacyModeState.find(peerId).value = 'privacy_mode_impl_virtual_display';
+      ffi.ffiModel.permissions['privacy_mode'] = false;
+      await SessionCommandRegistry.execute(kHudCommandExitPrivacyMode, ctx);
+      expect(binding.privacyToggleCalls.last,
+          ('privacy_mode_impl_virtual_display', false));
+
+      // Mode 2 shortcut on portable Win11 (without virtual display) is a no-op.
+      ffi.ffiModel.permissions['privacy_mode'] = true;
+      ffi.ffiModel.pi.platformAdditions = {
+        kPlatformAdditionsSupportedPrivacyModeImpl: [
+          [kPrivacyModeImplExcludeFromCapture, 'privacy_mode_impl_mag_tip'],
+        ],
+      };
+      PrivacyModeState.find(peerId).value = kPrivacyModeImplExcludeFromCapture;
+      final beforeCount = binding.privacyToggleCalls.length;
+      await SessionCommandRegistry.execute(kShortcutActionPrivacyMode2, ctx);
+      expect(binding.privacyToggleCalls.length, beforeCount);
+    });
+
+    test('Windows-only session features evaluate accurately by capability', () {
+      const winPeer = SessionCapabilitySnapshot(
+        isDesktopClient: true,
+        isWindowsClient: true,
+        peerPlatform: kPeerPlatformWindows,
+        peerVersion: '1.5.3',
+        sasEnabled: true,
+        showElevationRequest: true,
+        supportsAmyuniIdd: true,
+        amyuniVirtualDisplayCount: 0,
+        supportsFileClipboard: true,
+        keyboardEnabled: true,
+        permBlockInput: true,
+        permFile: true,
+        permRestart: true,
+      );
+
+      expect(
+        SessionCommandRegistry.byId(kShortcutActionSendCtrlAltDel)!
+            .evaluate(winPeer),
+        isA<CommandAvailable>(),
+      );
+      expect(
+        SessionCommandRegistry.byId(kHudCommandRequestElevation)!
+            .evaluate(winPeer),
+        isA<CommandAvailable>(),
+      );
+      expect(
+        SessionCommandRegistry.byId(kShortcutActionToggleBlockInput)!
+            .evaluate(winPeer),
+        isA<CommandAvailable>(),
+      );
+      expect(
+        SessionCommandRegistry.byId(kShortcutActionToggleEnableFileCopyPaste)!
+            .evaluate(winPeer),
+        isA<CommandAvailable>(),
+      );
+      // Amyuni count 0 disables Plug out all; count > 0 enables it.
+      expect(
+        SessionCommandRegistry.byId(kShortcutActionPlugOutAllVirtualDisplays)!
+            .evaluate(winPeer),
+        isA<CommandDisabled>(),
+      );
+      expect(
+        SessionCommandRegistry.byId(kShortcutActionPlugOutAllVirtualDisplays)!
+            .evaluate(const SessionCapabilitySnapshot(
+          peerPlatform: kPeerPlatformWindows,
+          supportsAmyuniIdd: true,
+          amyuniVirtualDisplayCount: 2,
+        )),
+        isA<CommandAvailable>(),
+      );
+
+      // Non-SAS Windows peer hides Ctrl+Alt+Del; macOS peer hides Block input.
+      expect(
+        SessionCommandRegistry.byId(kShortcutActionSendCtrlAltDel)!.evaluate(
+            const SessionCapabilitySnapshot(
+                peerPlatform: kPeerPlatformWindows, sasEnabled: false)),
+        isA<CommandHidden>(),
+      );
+      expect(
+        SessionCommandRegistry.byId(kShortcutActionToggleBlockInput)!.evaluate(
+            const SessionCapabilitySnapshot(peerPlatform: kPeerPlatformMacOS)),
+        isA<CommandHidden>(),
+      );
+
+      // Block user input stays available to unblock even while in View Mode.
+      expect(
+        SessionCommandRegistry.byId(kShortcutActionToggleBlockInput)!.evaluate(
+            const SessionCapabilitySnapshot(
+          peerPlatform: kPeerPlatformWindows,
+          viewOnly: true,
+          blockInput: true,
+        )),
+        isA<CommandAvailable>(),
+      );
+      expect(
+        SessionCommandRegistry.byId(kShortcutActionToggleBlockInput)!.evaluate(
+            const SessionCapabilitySnapshot(
+          peerPlatform: kPeerPlatformWindows,
+          viewOnly: true,
+          blockInput: false,
+        )),
+        isA<CommandDisabled>(),
+      );
+    });
+
+    testWidgets(
+        'Security popover displays all Windows privacy modes with active checkmark and permission feedback',
+        (tester) async {
+      final binding = _HudTestBinding();
+      platformFFI.setBindingForTesting(binding);
+      const peerId = 'win11-security-popover';
+      initSharedStates(peerId);
+      final ffi = _HudFakeFFI(peerId);
+      final store = SessionCapabilityStore.obtain(peerId);
+      addTearDown(() {
+        SessionCapabilityStore.release(peerId);
+        removeSharedStates(peerId);
+      });
+
+      ffi.ffiModel.pi.platform = kPeerPlatformWindows;
+      ffi.ffiModel.pi.features.privacyMode = true;
+      ffi.ffiModel.pi.platformAdditions = {
+        kPlatformAdditionsSupportedPrivacyModeImpl: win11PrivacyImpls,
+      };
+
+      store.snapshot.value = const SessionCapabilitySnapshot(
+        isDesktopClient: true,
+        isWindowsClient: true,
+        peerPlatform: kPeerPlatformWindows,
+        supportsPrivacyModeFeature: true,
+        privacyModeImpls: win11PrivacyImpls,
+        privacyModeImplsAdvertised: true,
+        privacyModeActive: kPrivacyModeImplExcludeFromCapture,
+        permPrivacyMode: true,
+        showElevationRequest: true,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: HudDomainPopoverContent(
+                domain: CommandDomain.security,
+                id: peerId,
+                ffi: ffi,
+                store: store,
+                contextFactory: ({dismissAfter = false}) =>
+                    SessionCommandContext(id: peerId, ffi: ffi, store: store),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('privacy_mode_impl_mag_tip'), findsOneWidget);
+      expect(
+          find.text('privacy_mode_impl_virtual_display_tip'), findsOneWidget);
+      expect(find.byIcon(Icons.check), findsOneWidget);
+      expect(find.text('Request Elevation'), findsOneWidget);
+      expect(find.text('OS Password'), findsOneWidget);
+
+      // Tapping Mode 2 switches privacy mode to virtual display.
+      await tester.tap(find.text('privacy_mode_impl_virtual_display_tip'));
+      await tester.pump();
+      expect(binding.privacyToggleCalls.last,
+          ('privacy_mode_impl_virtual_display', true));
+
+      // When permission is revoked while off, show disabled reason instead of empty card.
+      store.snapshot.value = const SessionCapabilitySnapshot(
+        isDesktopClient: true,
+        isWindowsClient: true,
+        peerPlatform: kPeerPlatformWindows,
+        supportsPrivacyModeFeature: true,
+        privacyModeImpls: win11PrivacyImpls,
+        privacyModeImplsAdvertised: true,
+        privacyModeActive: '',
+        permPrivacyMode: false,
+      );
+      await tester.pump();
+      expect(find.text('Disabled by remote permissions'), findsOneWidget);
+      expect(find.byIcon(Icons.check), findsNothing);
     });
   });
 }
