@@ -1,6 +1,9 @@
 name: Tri-Platform Cloud Build (Windows / macOS / Android)
 
 on:
+  push:
+    tags:
+      - "tri-build-*"
   workflow_dispatch:
     inputs:
       build_windows:
@@ -46,11 +49,11 @@ env:
 
 jobs:
   generate-bridge:
-    if: ${{ inputs.build_windows || inputs.build_macos || inputs.build_android }}
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_windows || inputs.build_macos || inputs.build_android }}
     uses: ./.github/workflows/bridge.yml
 
   build-topmost-window:
-    if: ${{ inputs.build_windows }}
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_windows }}
     uses: ./.github/workflows/third-party-RustDeskTempTopMostWindow.yml
     with:
       upload-artifact: true
@@ -62,7 +65,7 @@ jobs:
   build-windows:
     name: Build Windows (x86_64)
     needs: [generate-bridge, build-topmost-window]
-    if: ${{ inputs.build_windows }}
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_windows }}
     runs-on: windows-2022
     steps:
       - name: Export GitHub Actions cache environment variables
@@ -234,7 +237,7 @@ jobs:
   build-macos:
     name: Build macOS (aarch64)
     needs: [generate-bridge]
-    if: ${{ inputs.build_macos }}
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_macos }}
     runs-on: macos-26
     env:
       MACOS_P12_BASE64: ${{ secrets.MACOS_P12_BASE64 }}
@@ -427,7 +430,7 @@ jobs:
   build-android:
     name: Build Android (aarch64)
     needs: [generate-bridge]
-    if: ${{ inputs.build_android }}
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_android }}
     runs-on: ubuntu-24.04
     env:
       ANDROID_SIGNING_KEY: ${{ secrets.ANDROID_SIGNING_KEY }}
@@ -642,7 +645,7 @@ jobs:
   publish-release:
     name: Publish Pre-Release
     needs: [build-windows, build-macos, build-android]
-    if: ${{ always() && !cancelled() && inputs.publish_release && (needs.build-windows.result == 'success' || needs.build-macos.result == 'success' || needs.build-android.result == 'success') }}
+    if: ${{ always() && !cancelled() && (github.event_name == 'push' || inputs.publish_release) && (needs.build-windows.result == 'success' || needs.build-macos.result == 'success' || needs.build-android.result == 'success') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -672,10 +675,16 @@ jobs:
         id: tag
         shell: bash
         env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
           INPUT_TAG: ${{ inputs.release_tag }}
           GITHUB_SHA: ${{ github.sha }}
         run: |
           tag="$(printf '%s' "$INPUT_TAG" | xargs)"
+          if [ -z "$tag" ] && [ "$EVENT_NAME" = "push" ] && [ "$REF_TYPE" = "tag" ]; then
+            tag="$REF_NAME"
+          fi
           if [ -z "$tag" ]; then
             tag="custom-${GITHUB_SHA:0:7}"
           fi

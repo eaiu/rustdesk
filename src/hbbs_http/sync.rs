@@ -382,18 +382,16 @@ async fn handle_config_options(
         Config::set_options(non_auth_options);
         let res = crate::trusted_devices::config::update_options(options).await;
         #[cfg(target_os = "macos")]
-        {
-            crate::platform::sync_idle_system_sleep_wakelock();
-            crate::platform::sync_host_speaker_mute_options();
-        }
+        crate::platform::sync_idle_system_sleep_wakelock();
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        crate::platform::sync_host_speaker_mute_options();
         return res;
     }
     Config::set_options(options);
     #[cfg(target_os = "macos")]
-    {
-        crate::platform::sync_idle_system_sleep_wakelock();
-        crate::platform::sync_host_speaker_mute_options();
-    }
+    crate::platform::sync_idle_system_sleep_wakelock();
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    crate::platform::sync_host_speaker_mute_options();
     Ok(())
 }
 
