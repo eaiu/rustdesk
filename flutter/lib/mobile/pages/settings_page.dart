@@ -13,6 +13,7 @@ import 'package:url_launcher/url_launcher_string.dart';
 
 import '../../common.dart';
 import '../../common/widgets/dialog.dart';
+import '../../common/widgets/ice_servers_dialog.dart';
 import '../../common/widgets/login.dart';
 import '../../consts.dart';
 import '../../models/model.dart';
@@ -106,6 +107,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
   var _disableUdp = false;
   var _enableIpv6Punch = false;
   var _enableWebrtc = false;
+  var _iceServers = "";
   var _isUsingPublicServer = false;
   var _allowAskForNoteAtEndOfConnection = false;
   var _preventSleepWhileConnected = true;
@@ -152,6 +154,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
     _enableUdpPunch = mainGetLocalBoolOptionSync(kOptionEnableUdpPunch);
     _enableIpv6Punch = mainGetLocalBoolOptionSync(kOptionEnableIpv6Punch);
     _enableWebrtc = mainGetLocalBoolOptionSync(kOptionEnableWebrtc);
+    _iceServers = bind.mainGetOptionSync(key: kOptionIceServers);
     _allowAskForNoteAtEndOfConnection =
         mainGetLocalBoolOptionSync(kOptionAllowAskForNoteAtEndOfConnection);
     _preventSleepWhileConnected =
@@ -899,6 +902,27 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                       setState(() {
                         _enableWebrtc = newValue;
                       });
+                    },
+            ),
+          if (!disabledSettings && !_hideNetwork && !_hideServer && !isWeb)
+            SettingsTile(
+              title: Text(translate('ICE servers')),
+              description: Text(
+                _iceServers.isEmpty ? translate('Default') : _iceServers,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+              leading: Icon(Icons.router_outlined),
+              enabled: !isOptionFixed(kOptionIceServers),
+              onPressed: isOptionFixed(kOptionIceServers)
+                  ? null
+                  : (context) async {
+                      final updated = await showIceServersDialog(_iceServers);
+                      if (updated != null && mounted) {
+                        setState(() {
+                          _iceServers = updated;
+                        });
+                      }
                     },
             ),
           SettingsTile(

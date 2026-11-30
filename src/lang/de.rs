@@ -879,5 +879,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Disabled by follow remote cursor", "Durch „Entferntem Mauszeiger folgen“ gesperrt"),
         ("Cooldown", "Abklingzeit"),
         ("Are you sure you want to lock the remote screen?", "Möchten Sie den entfernten Bildschirm wirklich sperren?"),
+        ("ICE servers", ""),
+        ("ice-servers-tip", ""),
+        ("Invalid ICE server URL", ""),
     ].iter().cloned().collect();
 }

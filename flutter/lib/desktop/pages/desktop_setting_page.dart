@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/audio_input.dart';
+import 'package:flutter_hbb/common/widgets/ice_servers_dialog.dart';
 import 'package:flutter_hbb/common/widgets/setting_widgets.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_home_page.dart';
@@ -1885,6 +1886,8 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
       required String title,
       VoidCallback? onTap,
       Widget? trailing,
+      Widget? subtitle,
+      bool? enabled,
       bool showTooltip = false,
       String tooltipMessage = '',
     }) {
@@ -1923,7 +1926,8 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
       return ListTile(
         leading: Icon(icon, color: _accentColor),
         title: titleWidget,
-        enabled: !locked,
+        subtitle: subtitle,
+        enabled: enabled ?? !locked,
         onTap: onTap,
         trailing: trailing,
         shape: RoundedRectangleBorder(
@@ -1976,6 +1980,37 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
                   title: 'Socks5/Http(s) Proxy',
                   onTap: changeSocks5Proxy,
                 ),
+              if (!isWeb && !hideServer) ...[
+                if (!hideProxy || !hideServer) divider,
+                () {
+                  final iceServers =
+                      bind.mainGetOptionSync(key: kOptionIceServers);
+                  final fixed = isOptionFixed(kOptionIceServers);
+                  return listTile(
+                    icon: Icons.router_outlined,
+                    title: 'ICE servers',
+                    subtitle: iceServers.isEmpty
+                        ? null
+                        : Text(
+                            iceServers,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                    enabled: !locked && !fixed,
+                    showTooltip: true,
+                    tooltipMessage: 'ice-servers-tip',
+                    onTap: locked || fixed
+                        ? null
+                        : () async {
+                            final updated =
+                                await showIceServersDialog(iceServers);
+                            if (updated != null && mounted) {
+                              setState(() {});
+                            }
+                          },
+                  );
+                }(),
+              ],
               if (!hideWebSocket && (!hideServer || !hideProxy)) divider,
               if (!hideWebSocket)
                 switchWidget(

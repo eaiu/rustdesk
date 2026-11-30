@@ -15,6 +15,7 @@
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netinet/in.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 
 #include <linux/netlink.h>
@@ -24,6 +25,9 @@
 #define RD_NL_MAX_BUF (1024 * 1024)
 /* A dump that never terminates must not hang the caller. */
 #define RD_NL_MAX_DATAGRAMS 4096
+/* SELinux on Android 11+ (targetSdk >= 30) denies RTM_GETLINK to app UIDs. */
+#define RD_AID_APP_START 10000u
+#define RD_AID_USER_OFFSET 100000u
 
 typedef int (*rd_nl_cb)(struct nlmsghdr *nlh, void *ctx);
 
@@ -53,6 +57,7 @@ struct rd_addr_ctx {
     const struct rd_link_table *links;
     struct ifaddrs *head;
     struct ifaddrs *tail;
+    int ioctl_fd;
 };
 
 static void rd_parse_rtattr(struct rtattr *rta, int len, struct rtattr **tb, int max)
@@ -267,6 +272,34 @@ static void rd_set_in(struct sockaddr_storage *ss, const void *addr)
     memcpy(&sin->sin_addr, addr, 4);
 }
 
+static int rd_resolve_link_fallback(struct rd_addr_ctx *c, unsigned int ifindex,
+                                    char name_out[IFNAMSIZ + 1],
+                                    unsigned int *flags_out)
+{
+    char ifname[IF_NAMESIZE];
+    struct ifreq ifr;
+
+    if (if_indextoname(ifindex, ifname) == NULL || ifname[0] == '\0')
+        return -1;
+
+    memset(name_out, 0, IFNAMSIZ + 1);
+    strncpy(name_out, ifname, IFNAMSIZ);
+    *flags_out = 0;
+
+    if (c->ioctl_fd < 0) {
+        c->ioctl_fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+        if (c->ioctl_fd < 0)
+            c->ioctl_fd = socket(AF_INET6, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    }
+    if (c->ioctl_fd >= 0) {
+        memset(&ifr, 0, sizeof(ifr));
+        strncpy(ifr.ifr_name, name_out, IFNAMSIZ - 1);
+        if (ioctl(c->ioctl_fd, SIOCGIFFLAGS, &ifr) == 0)
+            *flags_out = (unsigned int)(unsigned short)ifr.ifr_flags;
+    }
+    return 0;
+}
+
 static int rd_addr_cb(struct nlmsghdr *nlh, void *ctx)
 {
     struct rd_addr_ctx *c = (struct rd_addr_ctx *)ctx;
@@ -274,6 +307,9 @@ static int rd_addr_cb(struct nlmsghdr *nlh, void *ctx)
     struct rtattr *tb[IFA_BROADCAST + 1];
     struct rtattr *ra;
     const struct rd_link_info *link;
+    const char *if_name;
+    unsigned int if_flags;
+    char fallback_name[IFNAMSIZ + 1];
     struct rd_ifaddrs_storage *st;
     int payload;
 
@@ -283,10 +319,16 @@ static int rd_addr_cb(struct nlmsghdr *nlh, void *ctx)
     if (ifa->ifa_family != AF_INET && ifa->ifa_family != AF_INET6)
         return 0;
 
-    /* Without the link entry there is no name, and callers deref ifa_name. */
     link = rd_link_find(c->links, ifa->ifa_index);
-    if (link == NULL)
+    if (link != NULL) {
+        if_name = link->name;
+        if_flags = link->flags;
+    } else if (rd_resolve_link_fallback(c, ifa->ifa_index, fallback_name, &if_flags) == 0) {
+        if_name = fallback_name;
+    } else {
+        /* Without a resolvable name, callers dereferencing ifa_name would crash. */
         return 0;
+    }
 
     payload = (int)nlh->nlmsg_len - (int)NLMSG_SPACE(sizeof(*ifa));
     if (payload < 0)
@@ -310,9 +352,9 @@ static int rd_addr_cb(struct nlmsghdr *nlh, void *ctx)
         return -1;
     }
 
-    memcpy(st->name, link->name, sizeof(st->name));
+    memcpy(st->name, if_name, sizeof(st->name));
     st->ifa.ifa_name = st->name;
-    st->ifa.ifa_flags = link->flags;
+    st->ifa.ifa_flags = if_flags;
     st->ifa.ifa_addr = (struct sockaddr *)&st->addr;
     st->ifa.ifa_netmask = (struct sockaddr *)&st->netmask;
 
@@ -323,7 +365,7 @@ static int rd_addr_cb(struct nlmsghdr *nlh, void *ctx)
         mask->sin_family = AF_INET;
         rd_fill_mask((unsigned char *)&mask->sin_addr, 4, ifa->ifa_prefixlen);
 
-        if ((link->flags & IFF_POINTOPOINT) && tb[IFA_ADDRESS] && tb[IFA_LOCAL] &&
+        if ((if_flags & IFF_POINTOPOINT) && tb[IFA_ADDRESS] && tb[IFA_LOCAL] &&
             (int)RTA_PAYLOAD(tb[IFA_ADDRESS]) >= 4 &&
             memcmp(RTA_DATA(tb[IFA_ADDRESS]), RTA_DATA(tb[IFA_LOCAL]), 4) != 0) {
             rd_set_in(&st->ifu, RTA_DATA(tb[IFA_ADDRESS]));
@@ -379,16 +421,25 @@ int getifaddrs(struct ifaddrs **ifap)
     memset(&links, 0, sizeof(links));
     memset(&ctx, 0, sizeof(ctx));
     ctx.links = &links;
+    ctx.ioctl_fd = -1;
 
     fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
     if (fd < 0)
         return -1;
 
-    if (rd_nl_dump(fd, RTM_GETLINK, RTM_NEWLINK, 1, rd_link_cb, &links) != 0)
-        goto fail;
+    if ((getuid() % RD_AID_USER_OFFSET) < RD_AID_APP_START) {
+        if (rd_nl_dump(fd, RTM_GETLINK, RTM_NEWLINK, 1, rd_link_cb, &links) != 0) {
+            if (errno == EACCES || errno == EPERM)
+                links.len = 0;
+            else
+                goto fail;
+        }
+    }
     if (rd_nl_dump(fd, RTM_GETADDR, RTM_NEWADDR, 2, rd_addr_cb, &ctx) != 0)
         goto fail;
 
+    if (ctx.ioctl_fd >= 0)
+        close(ctx.ioctl_fd);
     close(fd);
     free(links.items);
     *ifap = ctx.head;
@@ -396,6 +447,8 @@ int getifaddrs(struct ifaddrs **ifap)
 
 fail:
     saved = errno;
+    if (ctx.ioctl_fd >= 0)
+        close(ctx.ioctl_fd);
     close(fd);
     free(links.items);
     freeifaddrs(ctx.head);

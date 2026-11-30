@@ -879,5 +879,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Disabled by follow remote cursor", "已由跟随远程光标自动启用"),
         ("Cooldown", "冷却中"),
         ("Are you sure you want to lock the remote screen?", "确定要立即锁定远程设备屏幕吗？"),
+        ("ICE servers", "ICE 服务器"),
+        ("ice-servers-tip", "以逗号分隔的 STUN/TURN 地址，例如 stun:host:3478 或 turn://user:pass@host:3478。留空则使用内置默认服务器。"),
+        ("Invalid ICE server URL", "无效的 ICE 服务器地址"),
     ].iter().cloned().collect();
 }
