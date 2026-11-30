@@ -25,6 +25,8 @@ import './popup_menu.dart';
 import './kb_layout_type_chooser.dart';
 import 'package:flutter_hbb/utils/scale.dart';
 import 'package:flutter_hbb/common/widgets/custom_scale_base.dart';
+import 'package:flutter_hbb/common/session_hud/hud_visibility.dart';
+import './hud/desktop_hud_surface.dart';
 
 enum _ToolbarEdge { top, right, bottom, left }
 
@@ -245,6 +247,8 @@ class ToolbarState {
 
   RxBool collapse = false.obs;
   RxBool hide = false.obs;
+  final Rx<HudVisibilityState> visibility =
+      HudVisibilityState.expandedTransient.obs;
 
   // Track initialization state to prevent flickering
   final RxBool initialized = false.obs;
@@ -253,21 +257,36 @@ class ToolbarState {
   ToolbarState() {
     _pin = RxBool(false);
     final s = bind.getLocalFlutterOption(k: kOptionRemoteMenubarState);
-    if (s.isEmpty) {
-      return;
-    }
-
-    try {
-      final m = jsonDecode(s);
-      if (m != null) {
-        _pin = RxBool(m['pin'] ?? false);
+    if (s.isNotEmpty) {
+      try {
+        final m = jsonDecode(s);
+        if (m != null) {
+          _pin = RxBool(m['pin'] ?? false);
+        }
+      } catch (e) {
+        debugPrint('Failed to decode toolbar state ${e.toString()}');
       }
-    } catch (e) {
-      debugPrint('Failed to decode toolbar state ${e.toString()}');
     }
+    _syncVisibilityFromFlags();
   }
 
   bool get pin => _pin.value;
+
+  void _syncVisibilityFromFlags() {
+    visibility.value = HudVisibilityMachine.fromLegacyFlags(
+      pin: _pin.value,
+      collapse: collapse.value,
+      hide: hide.value,
+    );
+  }
+
+  /// Applies a runtime-only visibility change (such as auto-collapse) without
+  /// overwriting persisted peer options.
+  void applyTransientVisibility(HudVisibilityState next) {
+    visibility.value = next;
+    collapse.value = next == HudVisibilityState.collapsedPill;
+    hide.value = next == HudVisibilityState.zenHidden;
+  }
 
   /// Initialize all toolbar states from session options.
   /// This should be called once when the toolbar is first created.
@@ -286,6 +305,7 @@ class ToolbarState {
 
       collapse.value = results[0] ?? false;
       hide.value = results[1] ?? false;
+      _syncVisibilityFromFlags();
     } finally {
       _isInitializing = false;
       initialized.value = true;
@@ -293,19 +313,39 @@ class ToolbarState {
   }
 
   switchCollapse(SessionID sessionId) async {
-    bind.sessionToggleOption(
-        sessionId: sessionId, value: kOptionCollapseToolbar);
-    collapse.value = !collapse.value;
+    final next = HudVisibilityMachine.toggleCollapse(
+      visibility.value,
+      preferPinnedOnExpand: _pin.value,
+    );
+    final nextCollapse = next == HudVisibilityState.collapsedPill;
+    if (nextCollapse != collapse.value) {
+      bind.sessionToggleOption(
+          sessionId: sessionId, value: kOptionCollapseToolbar);
+    }
+    collapse.value = nextCollapse;
+    hide.value = false;
+    visibility.value = next;
   }
 
   // Switch hide state for entire toolbar visibility
   switchHide(SessionID sessionId) async {
+    final next = HudVisibilityMachine.toggleHide(
+      visibility.value,
+      preferCollapsedOnReveal: collapse.value,
+      preferPinnedOnExpand: _pin.value,
+    );
     bind.sessionToggleOption(sessionId: sessionId, value: kOptionHideToolbar);
-    hide.value = !hide.value;
+    hide.value = next == HudVisibilityState.zenHidden;
+    collapse.value = next == HudVisibilityState.collapsedPill;
+    visibility.value = next;
   }
 
   switchPin() async {
-    _pin.value = !_pin.value;
+    final next = HudVisibilityMachine.togglePin(visibility.value);
+    _pin.value = next == HudVisibilityState.expandedPinned;
+    collapse.value = false;
+    hide.value = false;
+    visibility.value = next;
     // Save everytime changed, as this func will not be called frequently
     await _savePin();
   }
@@ -313,6 +353,7 @@ class ToolbarState {
   setPin(bool v) async {
     if (_pin.value != v) {
       _pin.value = v;
+      visibility.value = HudVisibilityMachine.setPin(visibility.value, v);
       // Save everytime changed, as this func will not be called frequently
       await _savePin();
     }
@@ -437,7 +478,7 @@ class RemoteMenuEntry {
   }
 }
 
-class RemoteToolbar extends StatefulWidget {
+class RemoteToolbar extends StatelessWidget {
   final String id;
   final FFI ffi;
   final ToolbarState state;
@@ -445,7 +486,7 @@ class RemoteToolbar extends StatefulWidget {
   final Function(int) onEnterOrLeaveImageCleaner;
   final Function(VoidCallback) setRemoteState;
 
-  RemoteToolbar({
+  const RemoteToolbar({
     Key? key,
     required this.id,
     required this.ffi,
@@ -456,10 +497,41 @@ class RemoteToolbar extends StatefulWidget {
   }) : super(key: key);
 
   @override
-  State<RemoteToolbar> createState() => _RemoteToolbarState();
+  Widget build(BuildContext context) {
+    return DesktopHudSurface(
+      id: id,
+      ffi: ffi,
+      state: state,
+      onEnterOrLeaveImageSetter: onEnterOrLeaveImageSetter,
+      onEnterOrLeaveImageCleaner: onEnterOrLeaveImageCleaner,
+      setRemoteState: setRemoteState,
+    );
+  }
 }
 
-class _RemoteToolbarState extends State<RemoteToolbar> {
+class _LegacyRemoteToolbar extends StatefulWidget {
+  final String id;
+  final FFI ffi;
+  final ToolbarState state;
+  final Function(int, Function(bool)) onEnterOrLeaveImageSetter;
+  final Function(int) onEnterOrLeaveImageCleaner;
+  final Function(VoidCallback) setRemoteState;
+
+  _LegacyRemoteToolbar({
+    Key? key,
+    required this.id,
+    required this.ffi,
+    required this.state,
+    required this.onEnterOrLeaveImageSetter,
+    required this.onEnterOrLeaveImageCleaner,
+    required this.setRemoteState,
+  }) : super(key: key);
+
+  @override
+  State<_LegacyRemoteToolbar> createState() => _RemoteToolbarState();
+}
+
+class _RemoteToolbarState extends State<_LegacyRemoteToolbar> {
   late Debouncer<int> _debouncerHide;
   bool _isCursorOverImage = false;
   final _fraction = 0.5.obs;
@@ -662,7 +734,7 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
   }
 
   @override
-  void didUpdateWidget(covariant RemoteToolbar oldWidget) {
+  void didUpdateWidget(covariant _LegacyRemoteToolbar oldWidget) {
     super.didUpdateWidget(oldWidget);
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       await _syncDockingOptions(force: false);
