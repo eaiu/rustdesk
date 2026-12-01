@@ -961,5 +961,17 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Input", "輸入"),
         ("Rotate", "旋轉"),
         ("Tap again to disconnect", "再點一次中斷連線"),
-    ].iter().cloned().collect();
+            ("Viewport & display", "視口與顯示"),
+        ("Quality", "畫質"),
+        ("Low latency", "低延遲"),
+        ("Original 1:1", "原始 1:1"),
+        ("Adaptive", "自適應"),
+        ("Cursor", "游標"),
+        ("Gesture help", "手勢說明"),
+        ("Hide keyboard", "收起鍵盤"),
+        ("Streaming", "串流"),
+        ("Multi-monitor", "多顯示器"),
+        ("Identity & permissions", "身分與權限"),
+        ("One-time actions", "一次性操作"),
+].iter().cloned().collect();
 }

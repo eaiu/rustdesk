@@ -24,7 +24,8 @@ import 'package:flutter_hbb/models/model.dart'
         FFI,
         FfiModel,
         QualityMonitorModel,
-        RecordingModel;
+        RecordingModel,
+        Resolution;
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:uuid/uuid.dart';
 
@@ -375,7 +376,6 @@ void main() {
         [
           'recording',
           'voice_call',
-          'privacy_mode',
           'relative_mouse',
           'view_only',
           'block_input',
@@ -442,14 +442,14 @@ void main() {
         ),
       );
 
-      expect(find.text('+2'), findsOneWidget);
+      expect(find.text('+1'), findsOneWidget);
       expect(find.byIcon(Icons.fiber_manual_record), findsOneWidget);
 
       await tester.tap(find.byIcon(Icons.fiber_manual_record));
       await tester.pump();
       expect(tapped, ['recording']);
 
-      await tester.tap(find.text('+2'));
+      await tester.tap(find.text('+1'));
       await tester.pump();
       expect(overflowTapped, isTrue);
     });
@@ -694,7 +694,7 @@ void main() {
       expect(mode1.evaluate(mode2Active), isA<CommandDisabled>());
       expect(mode2.evaluate(mode2Active), isA<CommandAvailable>());
 
-      // Active status badge uses dedicated exit command for any active Windows impl.
+      // Privacy mode never spawns a standalone floating capsule badge on the canvas.
       for (final activeImpl in const [
         kPrivacyModeImplExcludeFromCapture,
         kPrivacyModeImplMag,
@@ -703,10 +703,7 @@ void main() {
         final badges = computeActiveStatusBadges(
           SessionCapabilitySnapshot(privacyModeActive: activeImpl),
         );
-        expect(
-          badges.firstWhere((b) => b.id == 'privacy_mode').exitCommandId,
-          kHudCommandExitPrivacyMode,
-        );
+        expect(badges.where((b) => b.id == 'privacy_mode'), isEmpty);
       }
 
       // Explicitly empty [] hides privacy mode; legacy absent (unadvertised) falls back.
@@ -1048,6 +1045,84 @@ void main() {
               .evaluate(snap) as CommandDisabled;
       expect(i444.reasonKey, 'Requires the AV1 or VP9 codec');
       expect(i444.quickFixCommandId, kShortcutActionCodecAv1);
+    });
+
+    testWidgets(
+        'Display popover renders Opus 5.5 header, quick cards, inline resolutions, and cursor toggles',
+        (tester) async {
+      final binding = _HudTestBinding();
+      platformFFI.setBindingForTesting(binding);
+      const peerId = 'opus55-display-popover';
+      initSharedStates(peerId);
+      final ffi = _HudFakeFFI(peerId);
+      final store = SessionCapabilityStore.obtain(peerId);
+      addTearDown(() {
+        SessionCapabilityStore.release(peerId);
+        removeSharedStates(peerId);
+      });
+
+      var rotated = false;
+      ffi.ffiModel.pi.resolutions = [
+        Resolution(1280, 720),
+        Resolution(1920, 1080),
+      ];
+      store.snapshot.value = const SessionCapabilitySnapshot(
+        isMobileClient: true,
+        displaysCount: 2,
+        currentDisplay: 0,
+        peerVersion: '1.5.3',
+        resolutionsCount: 2,
+        keyboardEnabled: true,
+        viewStyle: kRemoteViewStyleAdaptive,
+        imageQuality: kRemoteImageQualityBalanced,
+        showRemoteCursor: true,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData.dark(),
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: Column(
+                children: [
+                  HudDomainPopoverHeader(
+                    domain: CommandDomain.display,
+                    store: store,
+                  ),
+                  HudDomainPopoverContent(
+                    domain: CommandDomain.display,
+                    id: peerId,
+                    ffi: ffi,
+                    store: store,
+                    contextFactory: ({dismissAfter = false}) =>
+                        SessionCommandContext(
+                      id: peerId,
+                      ffi: ffi,
+                      store: store,
+                      onRotateScreen: () => rotated = true,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('Viewport & display'), findsOneWidget);
+      expect(find.text('Monitor 1 · Adaptive · Balanced'), findsOneWidget);
+      expect(find.text('Rotate screen'), findsOneWidget);
+      expect(find.text('Lock canvas'), findsOneWidget);
+      expect(find.text('Reset canvas'), findsOneWidget);
+      expect(find.text('1280\u00d7720'), findsOneWidget);
+      expect(find.text('1920\u00d71080'), findsOneWidget);
+      expect(find.text('Show remote cursor'), findsOneWidget);
+      expect(find.text('Follow remote cursor'), findsOneWidget);
+
+      await tester.tap(find.text('Rotate screen'));
+      await tester.pump();
+      expect(rotated, isTrue);
     });
   });
 }

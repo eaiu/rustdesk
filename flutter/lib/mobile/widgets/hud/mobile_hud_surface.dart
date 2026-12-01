@@ -379,6 +379,9 @@ class _MobileHudOverlayState extends State<MobileHudOverlay>
     if (domain == CommandDomain.collab && snap.unreadChatCount > 0) {
       return (palette.accent, false);
     }
+    if (domain == CommandDomain.security && snap.privacyModeActive.isNotEmpty) {
+      return (palette.privacyFg, false);
+    }
     return null;
   }
 
@@ -394,6 +397,10 @@ class _MobileHudOverlayState extends State<MobileHudOverlay>
       if (moreDomains.contains(badge.ownerDomain)) {
         return (palette.toneFg(badge.tone), badge.pulse);
       }
+    }
+    if (moreDomains.contains(CommandDomain.security) &&
+        snap.privacyModeActive.isNotEmpty) {
+      return (palette.privacyFg, false);
     }
     if (moreDomains.contains(CommandDomain.collab) &&
         snap.unreadChatCount > 0) {
@@ -412,7 +419,10 @@ class _MobileHudOverlayState extends State<MobileHudOverlay>
 
   @override
   Widget build(BuildContext context) {
-    return LayoutBuilder(builder: (context, constraints) {
+    return Theme(
+      data: ThemeData.dark(),
+      child: Builder(builder: (context) {
+        return LayoutBuilder(builder: (context, constraints) {
       final width = constraints.maxWidth.isFinite
           ? constraints.maxWidth
           : MediaQuery.sizeOf(context).width;
@@ -511,12 +521,12 @@ class _MobileHudOverlayState extends State<MobileHudOverlay>
                 ),
               ),
 
-            // Main bottom HUD surface: input-dismiss FAB + left-edge beacon,
-            // collapsed corner pill, or expanded frosted-glass Workbench.
+            // Main bottom HUD surface: left-edge status beacon while keyboard
+            // KeyHelpTools / GestureHelp is active, collapsed corner pill, or
+            // expanded frosted-glass Workbench.
             if (inputOverlayActive) ...[
               if (badges.isNotEmpty)
                 _buildLeftEdgeStatusBeacon(palette, badges, width),
-              _buildDismissInputFab(palette),
             ] else if (!widget.expanded)
               _buildCollapsedFloatingPill(palette, badges)
             else
@@ -557,6 +567,8 @@ class _MobileHudOverlayState extends State<MobileHudOverlay>
         );
       });
     });
+      }),
+    );
   }
 
   // ── 1. Bottom-Left Thumb-Zone Status Lane ─────────────────────────────────
@@ -721,32 +733,6 @@ class _MobileHudOverlayState extends State<MobileHudOverlay>
       decoration: BoxDecoration(
         color: color,
         shape: BoxShape.circle,
-      ),
-    );
-  }
-
-  Widget _buildDismissInputFab(HudSurfacePalette palette) {
-    return SafeArea(
-      top: false,
-      child: Align(
-        alignment: Alignment.bottomRight,
-        child: Padding(
-          padding: EdgeInsets.only(
-            right: 16,
-            bottom: widget.keyboardVisible ? 44 : 16,
-          ),
-          child: FloatingActionButton(
-            mini: !widget.keyboardVisible,
-            backgroundColor: palette.accent,
-            onPressed: () {
-              if (_edgeBeaconExpanded) {
-                setState(() => _edgeBeaconExpanded = false);
-              }
-              widget.onCloseKeyboardOrGestureHelp();
-            },
-            child: const Icon(Icons.expand_more, color: Colors.white),
-          ),
-        ),
       ),
     );
   }
@@ -1076,7 +1062,7 @@ class _MobileHudOverlayState extends State<MobileHudOverlay>
         return _buildWorkbenchButton(
           palette: palette,
           icon: icon,
-          label: translate(_shortDomainLabelKey(d)),
+          label: translate(SessionCommandRegistry.domainShortLabelKey(d)),
           tooltip: translate(SessionCommandRegistry.domainTitleKey(d)),
           width: width,
           height: height,
@@ -1084,26 +1070,6 @@ class _MobileHudOverlayState extends State<MobileHudOverlay>
           indicator: _domainIndicator(d, snap, badges, palette),
           onTap: () => _toggleDomain(d),
         );
-    }
-  }
-
-  static String _shortDomainLabelKey(CommandDomain domain) {
-    switch (domain) {
-      case CommandDomain.control:
-        return 'Input';
-      case CommandDomain.display:
-        return 'Display';
-      case CommandDomain.channels:
-        return 'Channels';
-      case CommandDomain.tools:
-        return 'Tools';
-      case CommandDomain.collab:
-        return 'Collaborate';
-      case CommandDomain.security:
-      case CommandDomain.danger:
-        return 'Security';
-      case CommandDomain.hudChrome:
-        return 'More';
     }
   }
 
@@ -1456,9 +1422,11 @@ class _MobileHudOverlayState extends State<MobileHudOverlay>
                     ),
                   header,
                   Flexible(
-                    child: SingleChildScrollView(
-                      padding: EdgeInsets.fromLTRB(14, 12, 14, bottomInset),
-                      child: bodyContent,
+                    child: ClipRect(
+                      child: SingleChildScrollView(
+                        padding: EdgeInsets.fromLTRB(16, 12, 16, bottomInset),
+                        child: bodyContent,
+                      ),
                     ),
                   ),
                 ],

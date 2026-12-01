@@ -961,5 +961,17 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Input", ""),
         ("Rotate", ""),
         ("Tap again to disconnect", ""),
-    ].iter().cloned().collect();
+            ("Viewport & display", ""),
+        ("Quality", ""),
+        ("Low latency", ""),
+        ("Original 1:1", ""),
+        ("Adaptive", ""),
+        ("Cursor", ""),
+        ("Gesture help", ""),
+        ("Hide keyboard", ""),
+        ("Streaming", ""),
+        ("Multi-monitor", ""),
+        ("Identity & permissions", ""),
+        ("One-time actions", ""),
+].iter().cloned().collect();
 }

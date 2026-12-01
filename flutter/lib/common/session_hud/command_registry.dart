@@ -223,19 +223,6 @@ List<ActiveStatusBadgeDescriptor> computeActiveStatusBadges(
     ));
   }
 
-  if (snap.privacyModeActive.isNotEmpty) {
-    badges.add(const ActiveStatusBadgeDescriptor(
-      id: 'privacy_mode',
-      icon: Icons.visibility_off_outlined,
-      labelKey: 'Privacy mode',
-      tone: ActiveBadgeTone.privacy,
-      exitCommandId: kHudCommandExitPrivacyMode,
-      ownerDomain: CommandDomain.security,
-      reversible: false,
-      exitLabelKey: 'Exit privacy mode',
-    ));
-  }
-
   if (snap.relativeMouseMode) {
     badges.add(ActiveStatusBadgeDescriptor(
       id: 'relative_mouse',
@@ -426,7 +413,7 @@ class SessionCommandRegistry {
   static String domainTitleKey(CommandDomain domain) {
     switch (domain) {
       case CommandDomain.display:
-        return 'Display';
+        return 'Viewport & display';
       case CommandDomain.control:
         return 'Input & control';
       case CommandDomain.channels:
@@ -441,6 +428,46 @@ class SessionCommandRegistry {
         return 'Danger zone';
       case CommandDomain.hudChrome:
         return 'Window & HUD';
+    }
+  }
+
+  static String domainShortLabelKey(CommandDomain domain) {
+    switch (domain) {
+      case CommandDomain.display:
+        return 'Display';
+      case CommandDomain.control:
+        return 'Input';
+      case CommandDomain.channels:
+        return 'Channels';
+      case CommandDomain.tools:
+        return 'Tools';
+      case CommandDomain.collab:
+        return 'Collaborate';
+      case CommandDomain.security:
+      case CommandDomain.danger:
+        return 'Security';
+      case CommandDomain.hudChrome:
+        return 'More';
+    }
+  }
+
+  static String domainCode(CommandDomain domain) {
+    switch (domain) {
+      case CommandDomain.display:
+        return 'DISPLAY';
+      case CommandDomain.control:
+        return 'INPUT';
+      case CommandDomain.channels:
+        return 'CHANNELS';
+      case CommandDomain.tools:
+        return 'TOOLS';
+      case CommandDomain.collab:
+        return 'COLLAB';
+      case CommandDomain.security:
+      case CommandDomain.danger:
+        return 'SECURITY';
+      case CommandDomain.hudChrome:
+        return 'MORE';
     }
   }
 
@@ -1894,7 +1921,7 @@ class SessionCommandRegistry {
     final parts = <String>[];
     switch (domain) {
       case CommandDomain.display:
-        if (snap.displaysCount > 1) {
+        if (snap.displaysCount >= 1) {
           parts.add(snap.currentDisplay == kAllDisplayValue
               ? tr('All monitors')
               : '${tr('Monitor')} ${snap.currentDisplay + 1}');
@@ -1902,12 +1929,12 @@ class SessionCommandRegistry {
         parts.add(snap.viewStyle == kRemoteViewStyleCustom
             ? '${snap.customScalePercent}%'
             : tr(snap.viewStyle == kRemoteViewStyleOriginal
-                ? 'Scale original'
-                : 'Scale adaptive'));
+                ? 'Original 1:1'
+                : 'Adaptive'));
         parts.add(tr(snap.imageQuality == kRemoteImageQualityBest
-            ? 'Good image quality'
+            ? 'Quality'
             : snap.imageQuality == kRemoteImageQualityLow
-                ? 'Optimize reaction time'
+                ? 'Low latency'
                 : snap.imageQuality == kRemoteImageQualityCustom
                     ? 'Custom'
                     : 'Balanced'));

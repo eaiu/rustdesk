@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/session_hud/capability_store.dart';
 import 'package:flutter_hbb/common/session_hud/command_registry.dart';
+import 'package:flutter_hbb/common/session_hud/hud_tokens.dart';
 import 'package:flutter_hbb/common/widgets/toolbar.dart';
 import 'package:flutter_hbb/mobile/widgets/hud/mobile_hud_surface.dart';
 import 'package:flutter_hbb/consts.dart';
@@ -692,11 +693,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                 onRequestRotateSheet: () {
                   if (mounted) {
                     unawaited(
-                      showMobileScreenOrientationSheet(
-                        context,
-                        controller: _screenRotation,
-                        translate: translate,
-                      ),
+                      _screenRotation.toggle(MediaQuery.orientationOf(context)),
                     );
                   }
                 },
@@ -860,14 +857,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               right: 10,
               child: QualityMonitor(gFFI.qualityMonitorModel),
             ),
-            Obx(() {
-              final chatKeyboardRequested =
-                  gFFI.chatModel.softKeyboardRequested.value;
-              return KeyHelpTools(
-                  keyboardIsVisible: keyboardVisibilityController.isVisible &&
-                      (_showEdit || chatKeyboardRequested),
-                  showGestureHelp: _showGestureHelp);
-            }),
             SizedBox(
               width: 0,
               height: 0,
@@ -913,6 +902,24 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               ffi: gFFI,
             ));
           }
+          paints.add(
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: Obx(() {
+                final chatKeyboardRequested =
+                    gFFI.chatModel.softKeyboardRequested.value;
+                final kbVisible = keyboardVisibilityController.isVisible &&
+                    (_showEdit || chatKeyboardRequested);
+                return KeyHelpTools(
+                  keyboardIsVisible: kbVisible,
+                  showGestureHelp: _showGestureHelp,
+                  onCloseKeyboard: () => _closeKeyboardOrGestureHelp(kbVisible),
+                );
+              }),
+            ),
+          );
           return paints;
         }()));
   }
@@ -1099,27 +1106,115 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   }
 
   /// aka changeTouchMode
-  BottomAppBar getGestureHelp() {
-    return BottomAppBar(
-        child: SingleChildScrollView(
-            controller: ScrollController(),
-            padding: EdgeInsets.symmetric(vertical: 10),
-            child: GestureHelp(
-              touchMode: gFFI.ffiModel.touchMode,
-              onTouchModeChange: (t) {
-                gFFI.ffiModel.toggleTouchMode();
-                final v = gFFI.ffiModel.touchMode ? 'Y' : 'N';
-                bind.mainSetLocalOption(key: kOptionTouchMode, value: v);
-              },
-              virtualMouseMode: gFFI.ffiModel.virtualMouseMode,
-              inputModel: gFFI.inputModel,
-              twoFingerScroll: gFFI.ffiModel.twoFingerScroll,
-              onTwoFingerScrollChange: (v) {
-                gFFI.ffiModel.setTwoFingerScroll(v);
-                bind.mainSetLocalOption(
-                    key: kOptionTwoFingerScroll, value: v ? 'Y' : 'N');
-              },
-            )));
+  Widget getGestureHelp() {
+    return Theme(
+      data: ThemeData.dark(),
+      child: Builder(builder: (context) {
+        final palette = HudSurfacePalette.dark;
+        final maxH = MediaQuery.sizeOf(context).height * 0.66;
+        return ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: maxH),
+          child: HudGlassSurface(
+            level: HudSurfaceLevel.glassStrong,
+            borderRadius:
+                const BorderRadius.vertical(top: Radius.circular(24)),
+            child: Material(
+              type: MaterialType.transparency,
+              child: SafeArea(
+                top: false,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 38,
+                      height: 5,
+                      margin: const EdgeInsets.only(top: 8, bottom: 2),
+                      decoration: BoxDecoration(
+                        color: palette.track,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.fromLTRB(16, 6, 12, 10),
+                      decoration: BoxDecoration(
+                        border: Border(
+                          bottom: BorderSide(color: palette.border),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 32,
+                            height: 32,
+                            decoration: BoxDecoration(
+                              color: palette.subtleFill,
+                              borderRadius:
+                                  BorderRadius.circular(HudTokens.radiusMd),
+                            ),
+                            child: Icon(
+                              Icons.touch_app_outlined,
+                              size: 16,
+                              color: palette.fg,
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Text(
+                              translate('Gesture help'),
+                              style: TextStyle(
+                                color: palette.fg,
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: translate('Close'),
+                            iconSize: 16,
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(
+                              minWidth: 28,
+                              minHeight: 28,
+                            ),
+                            onPressed: () => _closeKeyboardOrGestureHelp(false),
+                            icon: Icon(Icons.close, color: palette.faintFg),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Flexible(
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.symmetric(vertical: 8),
+                        child: GestureHelp(
+                          touchMode: gFFI.ffiModel.touchMode,
+                          onTouchModeChange: (t) {
+                            gFFI.ffiModel.toggleTouchMode();
+                            final v = gFFI.ffiModel.touchMode ? 'Y' : 'N';
+                            bind.mainSetLocalOption(
+                                key: kOptionTouchMode, value: v);
+                            setState(() {});
+                          },
+                          virtualMouseMode: gFFI.ffiModel.virtualMouseMode,
+                          inputModel: gFFI.inputModel,
+                          twoFingerScroll: gFFI.ffiModel.twoFingerScroll,
+                          onTwoFingerScrollChange: (v) {
+                            gFFI.ffiModel.setTwoFingerScroll(v);
+                            bind.mainSetLocalOption(
+                                key: kOptionTwoFingerScroll,
+                                value: v ? 'Y' : 'N');
+                            setState(() {});
+                          },
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      }),
+    );
   }
 
   // * Currently mobile does not enable map mode
@@ -1142,62 +1237,96 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   // }
 }
 
+enum _KeyHelpPanel { none, fn, more }
+
 class KeyHelpTools extends StatefulWidget {
   final bool keyboardIsVisible;
   final bool showGestureHelp;
+  final VoidCallback? onCloseKeyboard;
 
-  /// need to show by external request, etc [keyboardIsVisible] or [changeTouchMode]
-  bool get requestShow => keyboardIsVisible || showGestureHelp;
+  bool get requestShow => keyboardIsVisible && !showGestureHelp;
 
-  KeyHelpTools(
-      {required this.keyboardIsVisible, required this.showGestureHelp});
+  const KeyHelpTools({
+    Key? key,
+    required this.keyboardIsVisible,
+    required this.showGestureHelp,
+    this.onCloseKeyboard,
+  }) : super(key: key);
 
   @override
   State<KeyHelpTools> createState() => _KeyHelpToolsState();
 }
 
 class _KeyHelpToolsState extends State<KeyHelpTools> {
-  var _more = true;
-  var _fn = false;
-  var _pin = false;
-  final _keyboardVisibilityController = KeyboardVisibilityController();
+  _KeyHelpPanel _panel = _KeyHelpPanel.none;
+  bool _pin = false;
   final _key = GlobalKey();
 
   InputModel get inputModel => gFFI.inputModel;
 
-  Widget wrap(String text, void Function() onPressed,
-      {bool? active, IconData? icon}) {
-    return TextButton(
-        style: TextButton.styleFrom(
-          minimumSize: Size(0, 0),
-          padding: EdgeInsets.symmetric(vertical: 10, horizontal: 9.75),
-          //adds padding inside the button
-          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          //limits the touch area to the button area
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(5.0),
-          ),
-          backgroundColor: active == true ? MyTheme.accent80 : null,
-        ),
-        child: icon != null
-            ? Icon(icon, size: 14, color: Colors.white)
-            : Text(translate(text),
-                style: TextStyle(color: Colors.white, fontSize: 11)),
-        onPressed: onPressed);
+  void _updateRect() {
+    if (!mounted) return;
+    final renderObject = _key.currentContext?.findRenderObject();
+    if (renderObject is RenderBox && renderObject.hasSize) {
+      final size = renderObject.size;
+      final pos = renderObject.localToGlobal(Offset.zero);
+      gFFI.cursorModel.keyHelpToolsVisibilityChanged(
+        Rect.fromLTWH(pos.dx, pos.dy, size.width, size.height),
+        widget.keyboardIsVisible,
+      );
+    }
   }
 
-  _updateRect() {
-    RenderObject? renderObject = _key.currentContext?.findRenderObject();
-    if (renderObject == null) {
-      return;
+  Widget _keycap({
+    required HudSurfacePalette palette,
+    String? label,
+    IconData? icon,
+    String? tooltip,
+    bool active = false,
+    double minWidth = 38,
+    required VoidCallback onTap,
+  }) {
+    final child = Material(
+      type: MaterialType.transparency,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(HudTokens.radiusSm),
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: HudTokens.fast,
+          height: 32,
+          constraints: BoxConstraints(minWidth: minWidth),
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: active ? palette.accent : palette.hoverFill,
+            borderRadius: BorderRadius.circular(HudTokens.radiusSm),
+            border: Border.all(
+              color: active ? Colors.transparent : palette.border,
+            ),
+          ),
+          child: icon != null
+              ? Icon(
+                  icon,
+                  size: 16,
+                  color: active ? Colors.white : palette.fg,
+                )
+              : Text(
+                  label ?? '',
+                  maxLines: 1,
+                  style: TextStyle(
+                    color: active ? Colors.white : palette.fg,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    fontFamily: HudTokens.monoFamily,
+                  ),
+                ),
+        ),
+      ),
+    );
+    if (tooltip != null && tooltip.isNotEmpty) {
+      return Tooltip(message: tooltip, child: child);
     }
-    if (renderObject is RenderBox) {
-      final size = renderObject.size;
-      Offset pos = renderObject.localToGlobal(Offset.zero);
-      gFFI.cursorModel.keyHelpToolsVisibilityChanged(
-          Rect.fromLTWH(pos.dx, pos.dy, size.width, size.height),
-          widget.keyboardIsVisible);
-    }
+    return child;
   }
 
   @override
@@ -1208,161 +1337,294 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
         (inputModel.alt && !keyboard.isAltPressed) ||
         (inputModel.shift && !keyboard.isShiftPressed) ||
         (inputModel.command && !keyboard.isMetaPressed);
+    if (widget.showGestureHelp && !widget.keyboardIsVisible) {
+      gFFI.cursorModel
+          .keyHelpToolsVisibilityChanged(null, widget.keyboardIsVisible);
+      return const Offstage();
+    }
     if (!_pin && !hasTouchModifier && !widget.requestShow) {
       gFFI.cursorModel
           .keyHelpToolsVisibilityChanged(null, widget.keyboardIsVisible);
-      return Offstage();
+      return const Offstage();
     }
-    final size = MediaQuery.of(context).size;
 
     final pi = gFFI.ffiModel.pi;
     final isMac = pi.platform == kPeerPlatformMacOS;
     final isWin = pi.platform == kPeerPlatformWindows;
     final isLinux = pi.platform == kPeerPlatformLinux;
-    final modifiers = <Widget>[
-      wrap('Ctrl ', () {
-        setState(() => inputModel.ctrl = !inputModel.ctrl);
-      }, active: inputModel.ctrl),
-      wrap(' Alt ', () {
-        setState(() => inputModel.alt = !inputModel.alt);
-      }, active: inputModel.alt),
-      wrap('Shift', () {
-        setState(() => inputModel.shift = !inputModel.shift);
-      }, active: inputModel.shift),
-      wrap(isMac ? ' Cmd ' : ' Win ', () {
-        setState(() => inputModel.command = !inputModel.command);
-      }, active: inputModel.command),
+    final palette = HudSurfacePalette.dark;
+    final superLabel = isMac ? 'Cmd' : (isLinux ? 'Super' : 'Win');
+
+    final primaryKeys = <Widget>[
+      _keycap(
+        palette: palette,
+        label: 'Ctrl',
+        minWidth: 42,
+        active: inputModel.ctrl,
+        onTap: () => setState(() => inputModel.ctrl = !inputModel.ctrl),
+      ),
+      _keycap(
+        palette: palette,
+        label: 'Alt',
+        minWidth: 38,
+        active: inputModel.alt,
+        onTap: () => setState(() => inputModel.alt = !inputModel.alt),
+      ),
+      _keycap(
+        palette: palette,
+        label: 'Shift',
+        minWidth: 48,
+        active: inputModel.shift,
+        onTap: () => setState(() => inputModel.shift = !inputModel.shift),
+      ),
+      _keycap(
+        palette: palette,
+        label: superLabel,
+        minWidth: 42,
+        active: inputModel.command,
+        onTap: () => setState(() => inputModel.command = !inputModel.command),
+      ),
+      _keycap(
+        palette: palette,
+        label: 'Esc',
+        onTap: () => inputModel.inputKey('VK_ESCAPE'),
+      ),
+      _keycap(
+        palette: palette,
+        label: 'Tab',
+        onTap: () => inputModel.inputKey('VK_TAB'),
+      ),
+      _keycap(
+        palette: palette,
+        icon: Icons.arrow_upward,
+        minWidth: 34,
+        onTap: () => inputModel.inputKey('VK_UP'),
+      ),
+      _keycap(
+        palette: palette,
+        icon: Icons.arrow_downward,
+        minWidth: 34,
+        onTap: () => inputModel.inputKey('VK_DOWN'),
+      ),
+      _keycap(
+        palette: palette,
+        icon: Icons.arrow_back,
+        minWidth: 34,
+        onTap: () => inputModel.inputKey('VK_LEFT'),
+      ),
+      _keycap(
+        palette: palette,
+        icon: Icons.arrow_forward,
+        minWidth: 34,
+        onTap: () => inputModel.inputKey('VK_RIGHT'),
+      ),
+      _keycap(
+        palette: palette,
+        label: 'Del',
+        onTap: () => inputModel.inputKey('VK_DELETE'),
+      ),
     ];
-    final keys = <Widget>[
-      wrap(
-          ' Fn ',
-          () => setState(
-                () {
-                  _fn = !_fn;
-                  if (_fn) {
-                    _more = false;
-                  }
-                },
-              ),
-          active: _fn),
-      wrap(
-          '',
-          () => setState(
-                () => _pin = !_pin,
-              ),
+
+    List<Widget>? secondaryKeys;
+    if (_panel == _KeyHelpPanel.fn) {
+      secondaryKeys = [
+        for (var i = 1; i <= 12; i++)
+          _keycap(
+            palette: palette,
+            label: 'F$i',
+            minWidth: 36,
+            onTap: () => inputModel.inputKey('VK_F$i'),
+          ),
+      ];
+    } else if (_panel == _KeyHelpPanel.more) {
+      secondaryKeys = [
+        _keycap(
+          palette: palette,
+          icon: Icons.push_pin_outlined,
+          tooltip: translate('Pin Toolbar'),
+          minWidth: 34,
           active: _pin,
-          icon: Icons.push_pin),
-      wrap(
-          ' ... ',
-          () => setState(
-                () {
-                  _more = !_more;
-                  if (_more) {
-                    _fn = false;
-                  }
-                },
-              ),
-          active: _more),
-    ];
-    final fn = <Widget>[
-      SizedBox(width: 9999),
-    ];
-    for (var i = 1; i <= 12; ++i) {
-      final name = 'F$i';
-      fn.add(wrap(name, () {
-        inputModel.inputKey('VK_$name');
-      }));
+          onTap: () => setState(() => _pin = !_pin),
+        ),
+        _keycap(
+          palette: palette,
+          label: 'Home',
+          onTap: () => inputModel.inputKey('VK_HOME'),
+        ),
+        _keycap(
+          palette: palette,
+          label: 'End',
+          onTap: () => inputModel.inputKey('VK_END'),
+        ),
+        _keycap(
+          palette: palette,
+          label: 'PgUp',
+          onTap: () => inputModel.inputKey('VK_PRIOR'),
+        ),
+        _keycap(
+          palette: palette,
+          label: 'PgDn',
+          onTap: () => inputModel.inputKey('VK_NEXT'),
+        ),
+        _keycap(
+          palette: palette,
+          label: 'Ins',
+          onTap: () => inputModel.inputKey('VK_INSERT'),
+        ),
+        _keycap(
+          palette: palette,
+          label: 'Enter',
+          onTap: () => inputModel.inputKey('VK_ENTER'),
+        ),
+        _keycap(
+          palette: palette,
+          label: isMac ? 'Cmd+C' : 'Ctrl+C',
+          onTap: () => sendPrompt(isMac, 'VK_C'),
+        ),
+        _keycap(
+          palette: palette,
+          label: isMac ? 'Cmd+V' : 'Ctrl+V',
+          onTap: () => sendPrompt(isMac, 'VK_V'),
+        ),
+        _keycap(
+          palette: palette,
+          label: isMac ? 'Cmd+S' : 'Ctrl+S',
+          onTap: () => sendPrompt(isMac, 'VK_S'),
+        ),
+        if (isWin || isLinux) ...[
+          _keycap(
+            palette: palette,
+            label: 'PrtScr',
+            onTap: () => inputModel.inputKey('VK_SNAPSHOT'),
+          ),
+          _keycap(
+            palette: palette,
+            label: 'ScrLk',
+            onTap: () => inputModel.inputKey('VK_SCROLL'),
+          ),
+          _keycap(
+            palette: palette,
+            label: 'Pause',
+            onTap: () => inputModel.inputKey('VK_PAUSE'),
+          ),
+          _keycap(
+            palette: palette,
+            label: 'Menu',
+            onTap: () => inputModel.inputKey('Apps'),
+          ),
+        ],
+      ];
     }
-    final more = <Widget>[
-      SizedBox(width: 9999),
-      wrap('Esc', () {
-        inputModel.inputKey('VK_ESCAPE');
-      }),
-      wrap('Tab', () {
-        inputModel.inputKey('VK_TAB');
-      }),
-      wrap('Home', () {
-        inputModel.inputKey('VK_HOME');
-      }),
-      wrap('End', () {
-        inputModel.inputKey('VK_END');
-      }),
-      wrap('Ins', () {
-        inputModel.inputKey('VK_INSERT');
-      }),
-      wrap('Del', () {
-        inputModel.inputKey('VK_DELETE');
-      }),
-      wrap('PgUp', () {
-        inputModel.inputKey('VK_PRIOR');
-      }),
-      wrap('PgDn', () {
-        inputModel.inputKey('VK_NEXT');
-      }),
-      // to-do: support PrtScr on Mac
-      if (isWin || isLinux)
-        wrap('PrtScr', () {
-          inputModel.inputKey('VK_SNAPSHOT');
-        }),
-      if (isWin || isLinux)
-        wrap('ScrollLock', () {
-          inputModel.inputKey('VK_SCROLL');
-        }),
-      if (isWin || isLinux)
-        wrap('Pause', () {
-          inputModel.inputKey('VK_PAUSE');
-        }),
-      if (isWin || isLinux)
-        // Maybe it's better to call it "Menu"
-        // https://en.wikipedia.org/wiki/Menu_key
-        wrap('Menu', () {
-          inputModel.inputKey('Apps');
-        }),
-      wrap('Enter', () {
-        inputModel.inputKey('VK_ENTER');
-      }),
-      SizedBox(width: 9999),
-      wrap('', () {
-        inputModel.inputKey('VK_LEFT');
-      }, icon: Icons.keyboard_arrow_left),
-      wrap('', () {
-        inputModel.inputKey('VK_UP');
-      }, icon: Icons.keyboard_arrow_up),
-      wrap('', () {
-        inputModel.inputKey('VK_DOWN');
-      }, icon: Icons.keyboard_arrow_down),
-      wrap('', () {
-        inputModel.inputKey('VK_RIGHT');
-      }, icon: Icons.keyboard_arrow_right),
-      wrap(isMac ? 'Cmd+C' : 'Ctrl+C', () {
-        sendPrompt(isMac, 'VK_C');
-      }),
-      wrap(isMac ? 'Cmd+V' : 'Ctrl+V', () {
-        sendPrompt(isMac, 'VK_V');
-      }),
-      wrap(isMac ? 'Cmd+S' : 'Ctrl+S', () {
-        sendPrompt(isMac, 'VK_S');
-      }),
-    ];
-    final space = size.width > 320 ? 4.0 : 2.0;
-    // 500 ms is long enough for this widget to be built!
-    Future.delayed(Duration(milliseconds: 500), () {
-      _updateRect();
-    });
-    return Container(
+
+    WidgetsBinding.instance.addPostFrameCallback((_) => _updateRect());
+
+    return Theme(
+      data: ThemeData.dark(),
+      child: Container(
         key: _key,
-        color: Color(0xAA000000),
-        padding: EdgeInsets.only(
-            top: _keyboardVisibilityController.isVisible ? 24 : 4, bottom: 8),
-        child: Wrap(
-          spacing: space,
-          runSpacing: space,
-          children: <Widget>[SizedBox(width: 9999)] +
-              modifiers +
-              keys +
-              (_fn ? fn : []) +
-              (_more ? more : []),
-        ));
+        child: HudGlassSurface(
+          level: HudSurfaceLevel.glassStrong,
+          borderRadius: BorderRadius.zero,
+          elevated: false,
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (secondaryKeys != null)
+                Container(
+                  height: 42,
+                  decoration: BoxDecoration(
+                    border: Border(
+                      bottom: BorderSide(color: palette.border),
+                    ),
+                  ),
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        for (var i = 0; i < secondaryKeys.length; i++) ...[
+                          if (i > 0) const SizedBox(width: 5),
+                          secondaryKeys[i],
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              SizedBox(
+                height: 46,
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Row(
+                          children: [
+                            for (var i = 0; i < primaryKeys.length; i++) ...[
+                              if (i > 0) const SizedBox(width: 5),
+                              primaryKeys[i],
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                    Container(
+                      width: 1,
+                      height: 22,
+                      margin: const EdgeInsets.symmetric(horizontal: 6),
+                      color: palette.border,
+                    ),
+                    _keycap(
+                      palette: palette,
+                      label: 'Fn',
+                      minWidth: 34,
+                      active: _panel == _KeyHelpPanel.fn,
+                      onTap: () => setState(() {
+                        _panel = _panel == _KeyHelpPanel.fn
+                            ? _KeyHelpPanel.none
+                            : _KeyHelpPanel.fn;
+                      }),
+                    ),
+                    const SizedBox(width: 5),
+                    _keycap(
+                      palette: palette,
+                      icon: Icons.more_horiz,
+                      tooltip: translate('More'),
+                      minWidth: 34,
+                      active: _panel == _KeyHelpPanel.more,
+                      onTap: () => setState(() {
+                        _panel = _panel == _KeyHelpPanel.more
+                            ? _KeyHelpPanel.none
+                            : _KeyHelpPanel.more;
+                      }),
+                    ),
+                    if (widget.keyboardIsVisible || _pin) ...[
+                      const SizedBox(width: 5),
+                      _keycap(
+                        palette: palette,
+                        icon: Icons.keyboard_hide_outlined,
+                        tooltip: translate('Hide keyboard'),
+                        minWidth: 36,
+                        onTap: () {
+                          if (widget.keyboardIsVisible) {
+                            widget.onCloseKeyboard?.call();
+                          } else {
+                            setState(() {
+                              _pin = false;
+                              _panel = _KeyHelpPanel.none;
+                            });
+                          }
+                        },
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }
 

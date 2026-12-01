@@ -1075,7 +1075,7 @@ class _DesktopHudSurfaceState extends State<DesktopHudSurface> {
 
     double domainButtonW(CommandDomain d, {required bool showLabel}) {
       if (!showLabel) return 36.0;
-      final title = translate(SessionCommandRegistry.domainTitleKey(d));
+      final title = translate(SessionCommandRegistry.domainShortLabelKey(d));
       final lw = _measureText(title, labelStyle,
           maxWidth: 150, textDirection: textDir);
       return math.max(36.0, 9.0 + 17.0 + 7.0 + lw + 9.0);
@@ -1185,6 +1185,9 @@ class _DesktopHudSurfaceState extends State<DesktopHudSurface> {
     if (domain == CommandDomain.collab && snap.unreadChatCount > 0) {
       return ActiveBadgeTone.accent;
     }
+    if (domain == CommandDomain.security && snap.privacyModeActive.isNotEmpty) {
+      return ActiveBadgeTone.privacy;
+    }
     if (domain == CommandDomain.security && snap.lockAfterSessionEnd) {
       return ActiveBadgeTone.neutral;
     }
@@ -1195,7 +1198,10 @@ class _DesktopHudSurfaceState extends State<DesktopHudSurface> {
 
   @override
   Widget build(BuildContext context) {
-    return LayoutBuilder(builder: (context, constraints) {
+    return Theme(
+      data: ThemeData.dark(),
+      child: Builder(builder: (context) {
+        return LayoutBuilder(builder: (context, constraints) {
       final parentSize = Size(
         constraints.maxWidth.isFinite
             ? constraints.maxWidth
@@ -1412,6 +1418,8 @@ class _DesktopHudSurfaceState extends State<DesktopHudSurface> {
         );
       });
     });
+      }),
+    );
   }
 
   // ── Edge Peek Sensor, Zen Beacon & First-Entry Hint ────────────────────────
@@ -2377,9 +2385,13 @@ class _DesktopHudSurfaceState extends State<DesktopHudSurface> {
         _openTarget!.matchesDomain(domain) &&
         !_openTarget!.viaOverflow;
     final dotTone = _domainDotTone(domain, snap, badges);
-    final title = translate(SessionCommandRegistry.domainTitleKey(domain));
+    final shortLabel =
+        translate(SessionCommandRegistry.domainShortLabelKey(domain));
+    final fullTitle = translate(SessionCommandRegistry.domainTitleKey(domain));
     final summary = SessionCommandRegistry.domainSummary(domain, snap);
-    final tooltip = showLabel ? summary : '$title · $summary';
+    final tooltip = showLabel && domain != CommandDomain.security
+        ? summary
+        : '$fullTitle · $summary';
     final fg = isOpen ? palette.accent : palette.mutedFg;
 
     return KeyedSubtree(
@@ -2423,7 +2435,7 @@ class _DesktopHudSurfaceState extends State<DesktopHudSurface> {
                           ConstrainedBox(
                             constraints: const BoxConstraints(maxWidth: 150),
                             child: Text(
-                              title,
+                              shortLabel,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(

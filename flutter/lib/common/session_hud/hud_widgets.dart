@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -13,6 +14,7 @@ import '../../models/chat_model.dart';
 import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import '../../models/state_model.dart';
+import '../shared_state.dart';
 import '../widgets/audio_input.dart';
 import '../widgets/custom_scale_base.dart';
 import '../widgets/keyboard_shortcuts/display.dart';
@@ -1091,6 +1093,278 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
     );
   }
 
+  Widget _segmentedBar(
+    HudSurfacePalette palette,
+    List<_HudSegItem> items, {
+    double verticalPadding = 6,
+  }) {
+    if (items.isEmpty) return const SizedBox.shrink();
+    return Container(
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(
+        color: palette.hoverFill,
+        borderRadius: BorderRadius.circular(HudTokens.radiusMd),
+        border: Border.all(color: palette.border),
+      ),
+      child: Row(
+        children: [
+          for (var i = 0; i < items.length; i++) ...[
+            if (i > 0) const SizedBox(width: 2),
+            Expanded(
+              child: _buildSegmentItem(
+                palette,
+                items[i],
+                verticalPadding: verticalPadding,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSegmentItem(
+    HudSurfacePalette palette,
+    _HudSegItem item, {
+    required double verticalPadding,
+  }) {
+    final enabled = item.onTap != null;
+    final selected = item.selected;
+    Widget btn = Material(
+      type: MaterialType.transparency,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(HudTokens.radiusSm),
+        onTap: item.onTap,
+        child: AnimatedContainer(
+          duration: HudTokens.fast,
+          padding: EdgeInsets.symmetric(
+            horizontal: 6,
+            vertical: verticalPadding,
+          ),
+          decoration: BoxDecoration(
+            color: selected
+                ? palette.surface(HudSurfaceLevel.glassStrong)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(HudTokens.radiusSm),
+            border: selected ? Border.all(color: palette.border) : null,
+            boxShadow: selected
+                ? const [
+                    BoxShadow(
+                      color: Color(0x2E000000),
+                      blurRadius: 2,
+                      offset: Offset(0, 1),
+                    ),
+                  ]
+                : null,
+          ),
+          child: Opacity(
+            opacity: enabled ? 1.0 : 0.42,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                if (item.icon != null) ...[
+                  Icon(
+                    item.icon,
+                    size: 14,
+                    color: selected ? palette.fg : palette.mutedFg,
+                  ),
+                  const SizedBox(width: 5),
+                ],
+                Flexible(
+                  child: Text(
+                    item.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: selected ? palette.fg : palette.mutedFg,
+                      fontSize: 12,
+                      fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    return btn;
+  }
+
+  Widget _actionCard(
+    HudSurfacePalette palette, {
+    required IconData icon,
+    required String label,
+    required VoidCallback? onTap,
+    bool active = false,
+    String? tooltip,
+  }) {
+    final enabled = onTap != null;
+    Widget card = Material(
+      type: MaterialType.transparency,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(HudTokens.radiusMd),
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: HudTokens.fast,
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+          decoration: BoxDecoration(
+            color: active ? palette.accentSoft : palette.hoverFill,
+            borderRadius: BorderRadius.circular(HudTokens.radiusMd),
+            border: Border.all(
+              color: active
+                  ? palette.accent.withOpacity(0.32)
+                  : Colors.transparent,
+            ),
+          ),
+          child: Opacity(
+            opacity: enabled ? 1.0 : 0.42,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  icon,
+                  size: 16,
+                  color: active ? palette.accent : palette.mutedFg,
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: active ? palette.accent : palette.fg,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    height: 1.25,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    if (tooltip != null && tooltip.isNotEmpty) {
+      card = Tooltip(message: tooltip, child: card);
+    }
+    return card;
+  }
+
+  Widget _actionCardGrid(List<Widget> cards, {int columns = 3}) {
+    if (cards.isEmpty) return const SizedBox.shrink();
+    return LayoutBuilder(builder: (context, constraints) {
+      final maxW = constraints.maxWidth.isFinite ? constraints.maxWidth : 340.0;
+      final cols = math.max(1, math.min(columns, cards.length));
+      const gap = 6.0;
+      final itemW = ((maxW - gap * (cols - 1)) / cols).floorToDouble();
+      return Wrap(
+        spacing: gap,
+        runSpacing: gap,
+        children: [
+          for (final card in cards) SizedBox(width: itemW, child: card),
+        ],
+      );
+    });
+  }
+
+  Widget _miniHeaderBtn(
+    HudSurfacePalette palette, {
+    IconData? icon,
+    String? label,
+    String? tooltip,
+    bool active = false,
+    required VoidCallback? onTap,
+  }) {
+    Widget child = Material(
+      type: MaterialType.transparency,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(7),
+        onTap: onTap,
+        child: Container(
+          height: 24,
+          padding: EdgeInsets.symmetric(horizontal: label != null ? 8 : 6),
+          decoration: BoxDecoration(
+            color: active ? palette.accentSoft : Colors.transparent,
+            borderRadius: BorderRadius.circular(7),
+            border: Border.all(
+              color: active ? Colors.transparent : palette.border,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (icon != null)
+                Icon(
+                  icon,
+                  size: 13,
+                  color: active ? palette.accent : palette.mutedFg,
+                ),
+              if (icon != null && label != null) const SizedBox(width: 4),
+              if (label != null)
+                Text(
+                  label,
+                  style: TextStyle(
+                    color: active ? palette.accent : palette.mutedFg,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (tooltip != null && tooltip.isNotEmpty) {
+      child = Tooltip(message: tooltip, child: child);
+    }
+    return child;
+  }
+
+  Widget _resolutionPill(
+    HudSurfacePalette palette, {
+    required String label,
+    required bool selected,
+    required VoidCallback? onTap,
+  }) {
+    final enabled = onTap != null;
+    return Material(
+      type: MaterialType.transparency,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(HudTokens.radiusSm),
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: HudTokens.fast,
+          height: 28,
+          constraints: const BoxConstraints(minWidth: 94),
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: selected ? palette.accentSoft : Colors.transparent,
+            borderRadius: BorderRadius.circular(HudTokens.radiusSm),
+            border: Border.all(
+              color: selected ? Colors.transparent : palette.border,
+            ),
+          ),
+          child: Text(
+            label,
+            maxLines: 1,
+            style: TextStyle(
+              fontFamily: HudTokens.monoFamily,
+              fontSize: 12,
+              fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
+              color: !enabled
+                  ? palette.faintFg
+                  : (selected ? palette.accent : palette.mutedFg),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _segmentedChip(
     HudSurfacePalette palette, {
     required String label,
@@ -1269,78 +1543,200 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
     SessionCapabilitySnapshot snap,
   ) {
     final scaleSummary = snap.viewStyle == kRemoteViewStyleCustom
-        ? '${snap.customScalePercent}%'
+        ? '${translate('Custom')} · ${snap.customScalePercent}%'
         : (snap.viewStyle == kRemoteViewStyleOriginal
-            ? translate('Scale original')
-            : translate('Scale adaptive'));
+            ? translate('Original 1:1')
+            : translate('Adaptive'));
 
     final qualitySummary = snap.imageQuality == kRemoteImageQualityBest
-        ? translate('Good image quality')
+        ? translate('Quality')
         : (snap.imageQuality == kRemoteImageQualityLow
-            ? translate('Optimize reaction time')
+            ? translate('Low latency')
             : (snap.imageQuality == kRemoteImageQualityCustom
                 ? translate('Custom')
                 : translate('Balanced')));
+
+    final adjustAvail =
+        SessionCommandRegistry.byId(kHudCommandAdjustWindow)?.evaluate(snap);
+    final adjustDisabled =
+        adjustAvail is CommandDisabled ? adjustAvail : null;
+    final showAdjustCard = snap.isDesktopClient &&
+        !snap.isWebClient &&
+        adjustAvail is! CommandHidden;
+
+    final viewportCards = <Widget>[
+      if (showAdjustCard)
+        _actionCard(
+          palette,
+          icon: Icons.aspect_ratio_outlined,
+          label: translate('Adjust Window'),
+          tooltip: adjustDisabled != null
+              ? translate(adjustDisabled.reasonKey)
+              : null,
+          onTap: adjustDisabled != null
+              ? null
+              : () => _exec(kHudCommandAdjustWindow, dismiss: true),
+        ),
+      if (snap.isMobileClient) ...[
+        _actionCard(
+          palette,
+          icon: Icons.screen_rotation_outlined,
+          label: translate('Rotate screen'),
+          onTap: () => _exec(kHudCommandRotateScreen, dismiss: true),
+        ),
+        _actionCard(
+          palette,
+          icon: snap.canvasLocked ? Icons.lock : Icons.lock_open_outlined,
+          label: translate('Lock canvas'),
+          active: snap.canvasLocked,
+          onTap: () => _exec(kHudCommandLockCanvas),
+        ),
+        _actionCard(
+          palette,
+          icon: Icons.center_focus_strong_outlined,
+          label: translate('Reset canvas'),
+          onTap: () => _exec(kShortcutActionResetCanvas),
+        ),
+      ],
+    ];
+
+    final plugOutDesc =
+        SessionCommandRegistry.byId(kShortcutActionPlugOutAllVirtualDisplays);
+    final plugOutAvail = plugOutDesc?.evaluate(snap);
+    final showPlugOutCard = plugOutAvail != null && plugOutAvail is! CommandHidden;
+    final plugOutDisabled =
+        plugOutAvail is CommandDisabled ? plugOutAvail : null;
+
+    final codecOptions = <_HudSegItem>[
+      _HudSegItem(
+        label: translate('Auto'),
+        selected: snap.codecPreference == 'auto',
+        onTap: () => _exec(kShortcutActionCodecAuto),
+      ),
+      if (snap.codecVp8Supported)
+        _HudSegItem(
+          label: 'VP8',
+          selected: snap.codecPreference == 'vp8',
+          onTap: () => _exec(kShortcutActionCodecVp8),
+        ),
+      _HudSegItem(
+        label: 'VP9',
+        selected: snap.codecPreference == 'vp9',
+        onTap: () => _exec(kShortcutActionCodecVp9),
+      ),
+      if (snap.codecAv1Supported)
+        _HudSegItem(
+          label: 'AV1',
+          selected: snap.codecPreference == 'av1',
+          onTap: () => _exec(kShortcutActionCodecAv1),
+        ),
+      if (snap.codecH264Supported)
+        _HudSegItem(
+          label: 'H264',
+          selected: snap.codecPreference == 'h264',
+          onTap: () => _exec(kShortcutActionCodecH264),
+        ),
+      if (snap.codecH265Supported)
+        _HudSegItem(
+          label: 'H265',
+          selected: snap.codecPreference == 'h265',
+          onTap: () => _exec(kShortcutActionCodecH265),
+        ),
+    ];
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
-        // Spatial multi-monitor topology selector
+        // 1. Spatial multi-monitor topology selector
         if (snap.displaysCount > 1 && snap.supportsDisplaySwitchNow) ...[
-          _sectionHeader(
-            palette,
-            translate('Monitor'),
-            boundary: CommandBoundary.host,
-            summary: snap.currentDisplay == kAllDisplayValue
-                ? translate('All monitors')
-                : '#${snap.currentDisplay + 1} / ${snap.displaysCount}',
+          Padding(
+            padding: const EdgeInsets.only(bottom: 9),
+            child: Row(
+              children: [
+                Flexible(
+                  child: Text(
+                    translate('Monitor'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: palette.faintFg,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: 0.3,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                const HudBoundaryTag(
+                  boundary: CommandBoundary.host,
+                  dense: true,
+                ),
+                const Spacer(),
+                _miniHeaderBtn(
+                  palette,
+                  icon: Icons.chevron_left,
+                  tooltip: translate('Switch to previous display'),
+                  onTap: () => _exec(kShortcutActionSwitchDisplayPrev),
+                ),
+                const SizedBox(width: 5),
+                _miniHeaderBtn(
+                  palette,
+                  icon: Icons.chevron_right,
+                  tooltip: translate('Switch to next display'),
+                  onTap: () => _exec(kShortcutActionSwitchDisplayNext),
+                ),
+                if (snap.isDesktopClient &&
+                    !snap.isWebClient &&
+                    snap.isSupportMultiDisplay) ...[
+                  const SizedBox(width: 5),
+                  _miniHeaderBtn(
+                    palette,
+                    icon: Icons.view_carousel_outlined,
+                    label: translate('All monitors'),
+                    active: snap.currentDisplay == kAllDisplayValue,
+                    onTap: () => _exec(kShortcutActionSwitchDisplayAll),
+                  ),
+                ] else ...[
+                  const SizedBox(width: 8),
+                  Text(
+                    '#${snap.currentDisplay + 1} / ${snap.displaysCount}',
+                    style: TextStyle(
+                      color: palette.mutedFg,
+                      fontSize: 12,
+                      fontFamily: HudTokens.monoFamily,
+                    ),
+                  ),
+                ],
+              ],
+            ),
           ),
           _buildSpatialMonitorMap(palette, snap),
-          if (snap.isDesktopClient && !snap.isWebClient) ...[
-            const SizedBox(height: 4),
-            _toggleRow(
-              palette,
-              commandId: kHudCommandToggleDisplaysIndividualWindows,
-              snap: snap,
-              value: snap.displaysAsIndividualWindows,
-            ),
-            _toggleRow(
-              palette,
-              commandId: kHudCommandToggleUseAllMyDisplays,
-              snap: snap,
-              value: snap.useAllMyDisplays,
-            ),
-          ],
           _sectionDivider(palette),
         ],
 
-        // Viewport scaling + continuous slider
+        // 2. Viewport scaling + continuous slider + quick action cards
         _sectionHeader(
           palette,
           translate('Scale'),
           boundary: CommandBoundary.client,
           summary: scaleSummary,
         ),
-        Wrap(
-          spacing: 6,
-          runSpacing: 6,
-          children: [
-            _segmentedChip(
-              palette,
-              label: translate('Scale original'),
+        _segmentedBar(
+          palette,
+          [
+            _HudSegItem(
+              label: translate('Original 1:1'),
               selected: snap.viewStyle == kRemoteViewStyleOriginal,
               onTap: () => _exec(kShortcutActionViewModeOriginal),
             ),
-            _segmentedChip(
-              palette,
-              label: translate('Scale adaptive'),
+            _HudSegItem(
+              label: translate('Adaptive'),
               selected: snap.viewStyle == kRemoteViewStyleAdaptive,
               onTap: () => _exec(kShortcutActionViewModeAdaptive),
             ),
-            _segmentedChip(
-              palette,
-              label: translate('Scale custom'),
+            _HudSegItem(
+              label: translate('Custom'),
               selected: snap.viewStyle == kRemoteViewStyleCustom,
               onTap: () => _exec(kShortcutActionViewModeCustom),
             ),
@@ -1357,88 +1753,43 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
             },
           ),
         ],
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 6,
-          runSpacing: 6,
-          children: [
-            if (snap.isDesktopClient &&
-                !snap.isWebClient &&
-                snap.canAdjustWindow &&
-                !snap.isFullscreen)
-              _segmentedChip(
-                palette,
-                icon: Icons.aspect_ratio_outlined,
-                label: translate('Adjust Window'),
-                selected: false,
-                onTap: () => _exec(kHudCommandAdjustWindow, dismiss: true),
-              ),
-            if (snap.isMobileClient) ...[
-              _segmentedChip(
-                palette,
-                icon: Icons.screen_rotation_outlined,
-                label: translate('Rotate screen'),
-                selected: false,
-                onTap: () => _exec(kHudCommandRotateScreen, dismiss: true),
-              ),
-              _segmentedChip(
-                palette,
-                icon: snap.canvasLocked ? Icons.lock : Icons.lock_open_outlined,
-                label: translate('Lock canvas'),
-                selected: snap.canvasLocked,
-                onTap: () => _exec(kHudCommandLockCanvas),
-              ),
-              _segmentedChip(
-                palette,
-                icon: Icons.center_focus_strong_outlined,
-                label: translate('Reset canvas'),
-                selected: false,
-                onTap: () => _exec(kShortcutActionResetCanvas),
-              ),
-            ],
-            if (snap.peerVersion.isNotEmpty)
-              _segmentedChip(
-                palette,
-                icon: Icons.refresh_outlined,
-                label: translate('Refresh'),
-                selected: false,
-                onTap: () => _exec(kShortcutActionRefresh),
-              ),
-          ],
-        ),
+        if (viewportCards.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          _actionCardGrid(viewportCards, columns: 3),
+        ],
+        if (adjustDisabled != null && !snap.isMobileClient)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: _disabledReasonRow(palette, adjustDisabled),
+          ),
         _sectionDivider(palette),
 
-        // Image Quality
+        // 3. Image Quality segmented control
         _sectionHeader(
           palette,
           translate('Image Quality'),
           boundary: CommandBoundary.host,
           summary: qualitySummary,
         ),
-        Wrap(
-          spacing: 6,
-          runSpacing: 6,
-          children: [
-            _segmentedChip(
-              palette,
-              label: translate('Good image quality'),
+        _segmentedBar(
+          palette,
+          [
+            _HudSegItem(
+              label: translate('Quality'),
               selected: snap.imageQuality == kRemoteImageQualityBest,
               onTap: () => _exec(kShortcutActionImageQualityBest),
             ),
-            _segmentedChip(
-              palette,
+            _HudSegItem(
               label: translate('Balanced'),
               selected: snap.imageQuality == kRemoteImageQualityBalanced,
               onTap: () => _exec(kShortcutActionImageQualityBalanced),
             ),
-            _segmentedChip(
-              palette,
-              label: translate('Optimize reaction time'),
+            _HudSegItem(
+              label: translate('Low latency'),
               selected: snap.imageQuality == kRemoteImageQualityLow,
               onTap: () => _exec(kShortcutActionImageQualityLow),
             ),
-            _segmentedChip(
-              palette,
+            _HudSegItem(
               label: translate('Custom'),
               selected: snap.imageQuality == kRemoteImageQualityCustom,
               onTap: () => _exec(kHudCommandImageQualityCustom, dismiss: true),
@@ -1446,7 +1797,7 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
           ],
         ),
 
-        // Inline Resolution section (replaces hover submenu)
+        // 4. Inline Resolution pills (visible immediately without accordion)
         if (snap.isDefaultConn &&
             snap.keyboardEnabled &&
             (snap.isVirtualDisplayResolution || snap.resolutionsCount > 1)) ...[
@@ -1456,6 +1807,7 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
               palette,
               translate('Resolution'),
               boundary: CommandBoundary.host,
+              summary: '\u2014',
             ),
             _disabledReasonRow(
               palette,
@@ -1468,13 +1820,41 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
             _buildResolutionInlineSection(palette, snap),
         ],
 
-        // Inline Virtual Display section
-        if (snap.isDefaultConn && snap.supportsVirtualDisplay) ...[
+        // 5. Cursor controls (Tier 2, directly visible per Opus 5.5 spec)
+        if (snap.isDefaultConn) ...[
           _sectionDivider(palette),
-          _buildVirtualDisplayInlineSection(palette, snap),
+          _sectionHeader(
+            palette,
+            translate('Cursor'),
+            boundary: CommandBoundary.client,
+          ),
+          _toggleRow(
+            palette,
+            commandId: kShortcutActionToggleShowRemoteCursor,
+            snap: snap,
+            value: snap.showRemoteCursor,
+          ),
+          _toggleRow(
+            palette,
+            commandId: kShortcutActionToggleFollowRemoteCursor,
+            snap: snap,
+            value: snap.followRemoteCursor,
+          ),
+          _toggleRow(
+            palette,
+            commandId: kShortcutActionToggleFollowRemoteWindow,
+            snap: snap,
+            value: snap.followRemoteWindow,
+          ),
+          _toggleRow(
+            palette,
+            commandId: kShortcutActionToggleZoomCursor,
+            snap: snap,
+            value: snap.zoomCursor,
+          ),
         ],
 
-        // Tier 3 Advanced Video, Cursor & Scroll
+        // 6. Tier 3 Advanced: Codec, 4:4:4, Telemetry, Multi-monitor, Refresh
         _sectionDivider(palette),
         _advancedExpander(
           palette,
@@ -1489,59 +1869,31 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
               _sectionHeader(
                 palette,
                 translate('Codec'),
+                boundary: CommandBoundary.host,
                 summary: snap.codecPreference == 'auto' &&
                         snap.activeCodecFormat != null
                     ? '${translate('Auto')} (${snap.activeCodecFormat})'
                     : snap.codecPreference.toUpperCase(),
               ),
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  _segmentedChip(
-                    palette,
-                    label: translate('Auto'),
-                    selected: snap.codecPreference == 'auto',
-                    onTap: () => _exec(kShortcutActionCodecAuto),
-                  ),
-                  if (snap.codecVp8Supported)
-                    _segmentedChip(
-                      palette,
-                      label: 'VP8',
-                      selected: snap.codecPreference == 'vp8',
-                      onTap: () => _exec(kShortcutActionCodecVp8),
-                    ),
-                  _segmentedChip(
-                    palette,
-                    label: 'VP9',
-                    selected: snap.codecPreference == 'vp9',
-                    onTap: () => _exec(kShortcutActionCodecVp9),
-                  ),
-                  if (snap.codecAv1Supported)
-                    _segmentedChip(
-                      palette,
-                      label: 'AV1',
-                      selected: snap.codecPreference == 'av1',
-                      onTap: () => _exec(kShortcutActionCodecAv1),
-                    ),
-                  if (snap.codecH264Supported)
-                    _segmentedChip(
-                      palette,
-                      label: 'H264',
-                      selected: snap.codecPreference == 'h264',
-                      onTap: () => _exec(kShortcutActionCodecH264),
-                    ),
-                  if (snap.codecH265Supported)
-                    _segmentedChip(
-                      palette,
-                      label: 'H265',
-                      selected: snap.codecPreference == 'h265',
-                      onTap: () => _exec(kShortcutActionCodecH265),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 8),
+              if (codecOptions.length <= 4)
+                _segmentedBar(palette, codecOptions)
+              else
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final c in codecOptions)
+                      _segmentedChip(
+                        palette,
+                        label: c.label,
+                        selected: c.selected,
+                        onTap: c.onTap,
+                      ),
+                  ],
+                ),
+              const SizedBox(height: 10),
             ],
+            _sectionHeader(palette, translate('Streaming')),
             _toggleRow(
               palette,
               commandId: kShortcutActionToggleTrueColor,
@@ -1554,35 +1906,62 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
               snap: snap,
               value: snap.showQualityMonitor,
             ),
-            _toggleRow(
-              palette,
-              commandId: kShortcutActionToggleShowRemoteCursor,
-              snap: snap,
-              value: snap.showRemoteCursor,
-            ),
-            _toggleRow(
-              palette,
-              commandId: kShortcutActionToggleFollowRemoteCursor,
-              snap: snap,
-              value: snap.followRemoteCursor,
-            ),
-            _toggleRow(
-              palette,
-              commandId: kShortcutActionToggleFollowRemoteWindow,
-              snap: snap,
-              value: snap.followRemoteWindow,
-            ),
-            _toggleRow(
-              palette,
-              commandId: kShortcutActionToggleZoomCursor,
-              snap: snap,
-              value: snap.zoomCursor,
-            ),
-            if (snap.isDesktopClient &&
-                (snap.viewStyle == kRemoteViewStyleOriginal ||
-                    snap.viewStyle == kRemoteViewStyleCustom)) ...[
-              const SizedBox(height: 6),
-              _buildScrollStyleSection(palette, snap),
+            if (snap.isDesktopClient && !snap.isWebClient) ...[
+              if (snap.displaysCount > 1) ...[
+                const SizedBox(height: 8),
+                _sectionHeader(palette, translate('Multi-monitor')),
+                _toggleRow(
+                  palette,
+                  commandId: kHudCommandToggleDisplaysIndividualWindows,
+                  snap: snap,
+                  value: snap.displaysAsIndividualWindows,
+                ),
+                _toggleRow(
+                  palette,
+                  commandId: kHudCommandToggleUseAllMyDisplays,
+                  snap: snap,
+                  value: snap.useAllMyDisplays,
+                ),
+              ],
+              if (snap.viewStyle == kRemoteViewStyleOriginal ||
+                  snap.viewStyle == kRemoteViewStyleCustom) ...[
+                const SizedBox(height: 8),
+                _buildScrollStyleSection(palette, snap),
+              ],
+            ],
+            if (snap.isDefaultConn && snap.supportsVirtualDisplay) ...[
+              const SizedBox(height: 8),
+              _buildVirtualDisplayInlineSection(palette, snap),
+            ],
+            if (snap.peerVersion.isNotEmpty || showPlugOutCard) ...[
+              const SizedBox(height: 8),
+              _actionCardGrid(
+                [
+                  if (snap.peerVersion.isNotEmpty)
+                    _actionCard(
+                      palette,
+                      icon: Icons.refresh_outlined,
+                      label: translate('Refresh'),
+                      onTap: () => _exec(kShortcutActionRefresh),
+                    ),
+                  if (showPlugOutCard)
+                    _actionCard(
+                      palette,
+                      icon: Icons.power_off_outlined,
+                      label: translate('Plug out all'),
+                      tooltip: plugOutDisabled != null
+                          ? translate(plugOutDisabled.reasonKey)
+                          : null,
+                      onTap: plugOutDisabled != null
+                          ? null
+                          : () => _exec(
+                                kShortcutActionPlugOutAllVirtualDisplays,
+                                dismiss: false,
+                              ),
+                    ),
+                ],
+                columns: 2,
+              ),
             ],
           ],
         ),
@@ -1613,55 +1992,27 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
     final selected = snap.currentDisplay == kAllDisplayValue
         ? {for (var i = 0; i < displays.length; i++) i}
         : {snap.currentDisplay};
-    final Widget spatialCanvas;
     if (rect != null && rect.width > 0 && rect.height > 0) {
-      spatialCanvas = HudMonitorTopology(
+      return HudMonitorTopology(
         monitors: hudMonitorRectsOf(pi),
         selected: selected,
         onSelect: selectMonitor,
         height: 112,
         primaryLabel: translate('Primary'),
       );
-    } else {
-      spatialCanvas = Wrap(
-        spacing: 6,
-        runSpacing: 6,
-        children: [
-          for (var i = 0; i < displays.length; i++)
-            _segmentedChip(
-              palette,
-              label: '${i + 1}',
-              selected: snap.currentDisplay == i,
-              onTap: () => selectMonitor(i),
-            ),
-        ],
-      );
     }
-
-    return Container(
-      padding: EdgeInsets.zero,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          spatialCanvas,
-          if (snap.isDesktopClient &&
-              !snap.isWebClient &&
-              snap.isSupportMultiDisplay &&
-              displays.length > 1) ...[
-            const SizedBox(height: 8),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: _segmentedChip(
-                palette,
-                icon: Icons.view_carousel_outlined,
-                label: translate('All monitors'),
-                selected: snap.currentDisplay == kAllDisplayValue,
-                onTap: () => selectMonitor(kAllDisplayValue),
-              ),
-            ),
-          ],
-        ],
-      ),
+    return Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      children: [
+        for (var i = 0; i < displays.length; i++)
+          _segmentedChip(
+            palette,
+            label: '${i + 1}',
+            selected: snap.currentDisplay == i,
+            onTap: () => selectMonitor(i),
+          ),
+      ],
     );
   }
 
@@ -1670,8 +2021,11 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
     SessionCapabilitySnapshot snap,
   ) {
     final rect = _scaledDisplayRect();
-    final curLabel = rect != null
+    final curKey = rect != null
         ? '${rect.width.toInt()}x${rect.height.toInt()}'
+        : '';
+    final curLabel = rect != null
+        ? '${rect.width.toInt()}\u00d7${rect.height.toInt()}'
         : '';
     final display = pi.tryGetDisplayIfNotAllDisplay();
     final resolutions = pi.resolutions;
@@ -1713,177 +2067,203 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
       }
     }
 
+    const initialLimit = 8;
+    final visibleResolutions = <Resolution>[];
+    if (_resolutionsExpanded || resolutions.length <= initialLimit) {
+      visibleResolutions.addAll(resolutions);
+    } else {
+      visibleResolutions.addAll(resolutions.take(initialLimit));
+      final activeIdx = resolutions.indexWhere(
+        (r) => '${r.width}x${r.height}' == curKey,
+      );
+      if (activeIdx >= initialLimit) {
+        visibleResolutions[initialLimit - 1] = resolutions[activeIdx];
+      }
+    }
+    final hiddenResCount = resolutions.length - visibleResolutions.length;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
-        InkWell(
-          borderRadius: BorderRadius.circular(8),
-          onTap: () =>
-              setState(() => _resolutionsExpanded = !_resolutionsExpanded),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 4),
-            child: Row(
-              children: [
-                Text(
-                  translate('Resolution'),
-                  style: TextStyle(
-                    color: palette.faintFg,
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: 0.3,
-                  ),
+        Padding(
+          padding: const EdgeInsets.only(bottom: 9),
+          child: Row(
+            children: [
+              Text(
+                translate('Resolution'),
+                style: TextStyle(
+                  color: palette.faintFg,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 0.3,
                 ),
-                const SizedBox(width: 6),
-                const HudBoundaryTag(boundary: CommandBoundary.host, dense: true),
-                const Spacer(),
+              ),
+              const SizedBox(width: 6),
+              const HudBoundaryTag(boundary: CommandBoundary.host, dense: true),
+              const Spacer(),
+              if (curLabel.isNotEmpty)
                 Text(
                   curLabel,
                   style: TextStyle(
-                    color: palette.accent,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
+                    color: palette.mutedFg,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                    fontFamily: HudTokens.monoFamily,
                   ),
                 ),
-                const SizedBox(width: 4),
-                Icon(
-                  _resolutionsExpanded
-                      ? Icons.keyboard_arrow_up
-                      : Icons.keyboard_arrow_down,
-                  size: 16,
-                  color: palette.mutedFg,
+            ],
+          ),
+        ),
+        if (showOriginalBtn || showFitLocalBtn)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                if (showOriginalBtn)
+                  _segmentedChip(
+                    palette,
+                    label:
+                        '${translate('resolution_original_tip')} ${display.originalWidth}\u00d7${display.originalHeight}',
+                    selected: false,
+                    onTap: snap.viewOnly
+                        ? null
+                        : () => changeRes(
+                            display.originalWidth, display.originalHeight),
+                  ),
+                if (showFitLocalBtn)
+                  _segmentedChip(
+                    palette,
+                    label:
+                        '${translate('resolution_fit_local_tip')} ${bestFitLocal.width}\u00d7${bestFitLocal.height}',
+                    selected: false,
+                    onTap: snap.viewOnly
+                        ? null
+                        : () => changeRes(
+                            bestFitLocal.width, bestFitLocal.height),
+                  ),
+              ],
+            ),
+          ),
+        if (snap.isVirtualDisplayResolution)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Row(
+              children: [
+                Flexible(
+                  child: Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: Text(
+                      translate('resolution_custom_tip'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: palette.mutedFg, fontSize: 11),
+                    ),
+                  ),
+                ),
+                SizedBox(
+                  width: 62,
+                  child: TextField(
+                    controller: _customWidthCtrl,
+                    keyboardType: TextInputType.number,
+                    inputFormatters: [
+                      FilteringTextInputFormatter.digitsOnly,
+                      LengthLimitingTextInputFormatter(4),
+                    ],
+                    style: TextStyle(
+                      color: palette.fg,
+                      fontSize: 12,
+                      fontFamily: HudTokens.monoFamily,
+                    ),
+                    decoration: InputDecoration(
+                      isDense: true,
+                      contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 6, vertical: 6),
+                      border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(6)),
+                    ),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  child: Text(
+                    '\u00d7',
+                    style: TextStyle(color: palette.mutedFg),
+                  ),
+                ),
+                SizedBox(
+                  width: 62,
+                  child: TextField(
+                    controller: _customHeightCtrl,
+                    keyboardType: TextInputType.number,
+                    inputFormatters: [
+                      FilteringTextInputFormatter.digitsOnly,
+                      LengthLimitingTextInputFormatter(4),
+                    ],
+                    style: TextStyle(
+                      color: palette.fg,
+                      fontSize: 12,
+                      fontFamily: HudTokens.monoFamily,
+                    ),
+                    decoration: InputDecoration(
+                      isDense: true,
+                      contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 6, vertical: 6),
+                      border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(6)),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                _segmentedChip(
+                  palette,
+                  label: translate('OK'),
+                  selected: false,
+                  onTap: snap.viewOnly
+                      ? null
+                      : () {
+                          final w = int.tryParse(_customWidthCtrl.text);
+                          final h = int.tryParse(_customHeightCtrl.text);
+                          if (w != null && h != null && w > 0 && h > 0) {
+                            changeRes(w, h);
+                          }
+                        },
                 ),
               ],
             ),
           ),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            if (rect == null && resolutions.isEmpty)
+              for (var i = 0; i < 4; i++)
+                const HudSkeletonBlock(width: 94, height: 28),
+            for (final r in visibleResolutions)
+              _resolutionPill(
+                palette,
+                label: '${r.width}\u00d7${r.height}',
+                selected: curKey == '${r.width}x${r.height}',
+                onTap: snap.viewOnly ? null : () => changeRes(r.width, r.height),
+              ),
+            if (hiddenResCount > 0)
+              _resolutionPill(
+                palette,
+                label: '+$hiddenResCount',
+                selected: false,
+                onTap: () => setState(() => _resolutionsExpanded = true),
+              )
+            else if (_resolutionsExpanded && resolutions.length > initialLimit)
+              _resolutionPill(
+                palette,
+                label: '\u2212',
+                selected: false,
+                onTap: () => setState(() => _resolutionsExpanded = false),
+              ),
+          ],
         ),
-        if (_resolutionsExpanded) ...[
-          const SizedBox(height: 6),
-          if (showOriginalBtn || showFitLocalBtn)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 6),
-              child: Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  if (showOriginalBtn)
-                    _segmentedChip(
-                      palette,
-                      label:
-                          '${translate('resolution_original_tip')} ${display.originalWidth}x${display.originalHeight}',
-                      selected: false,
-                      onTap: snap.viewOnly
-                          ? null
-                          : () => changeRes(
-                              display.originalWidth, display.originalHeight),
-                    ),
-                  if (showFitLocalBtn)
-                    _segmentedChip(
-                      palette,
-                      label:
-                          '${translate('resolution_fit_local_tip')} ${bestFitLocal.width}x${bestFitLocal.height}',
-                      selected: false,
-                      onTap: snap.viewOnly
-                          ? null
-                          : () => changeRes(
-                              bestFitLocal.width, bestFitLocal.height),
-                    ),
-                ],
-              ),
-            ),
-          if (snap.isVirtualDisplayResolution)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: Row(
-                children: [
-                  Flexible(
-                    child: Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: Text(
-                        translate('resolution_custom_tip'),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(color: palette.mutedFg, fontSize: 11),
-                      ),
-                    ),
-                  ),
-                  SizedBox(
-                    width: 62,
-                    child: TextField(
-                      controller: _customWidthCtrl,
-                      keyboardType: TextInputType.number,
-                      inputFormatters: [
-                        FilteringTextInputFormatter.digitsOnly,
-                        LengthLimitingTextInputFormatter(4),
-                      ],
-                      style: TextStyle(color: palette.fg, fontSize: 12),
-                      decoration: InputDecoration(
-                        isDense: true,
-                        contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 6, vertical: 6),
-                        border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(6)),
-                      ),
-                    ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 6),
-                    child: Text('x', style: TextStyle(color: palette.mutedFg)),
-                  ),
-                  SizedBox(
-                    width: 62,
-                    child: TextField(
-                      controller: _customHeightCtrl,
-                      keyboardType: TextInputType.number,
-                      inputFormatters: [
-                        FilteringTextInputFormatter.digitsOnly,
-                        LengthLimitingTextInputFormatter(4),
-                      ],
-                      style: TextStyle(color: palette.fg, fontSize: 12),
-                      decoration: InputDecoration(
-                        isDense: true,
-                        contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 6, vertical: 6),
-                        border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(6)),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  _segmentedChip(
-                    palette,
-                    label: translate('OK'),
-                    selected: false,
-                    onTap: snap.viewOnly
-                        ? null
-                        : () {
-                            final w = int.tryParse(_customWidthCtrl.text);
-                            final h = int.tryParse(_customHeightCtrl.text);
-                            if (w != null && h != null && w > 0 && h > 0) {
-                              changeRes(w, h);
-                            }
-                          },
-                  ),
-                ],
-              ),
-            ),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: [
-              if (rect == null && resolutions.isEmpty)
-                for (var i = 0; i < 4; i++)
-                  const HudSkeletonBlock(width: 94, height: 30),
-              for (final r in resolutions)
-                _segmentedChip(
-                  palette,
-                  label: '${r.width}x${r.height}',
-                  selected: curLabel == '${r.width}x${r.height}',
-                  onTap: snap.viewOnly ? null : () => changeRes(r.width, r.height),
-                ),
-            ],
-          ),
-        ],
       ],
     );
   }
@@ -2088,6 +2468,32 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
     HudSurfacePalette palette,
     SessionCapabilitySnapshot snap,
   ) {
+    final kbModeItems = <_HudSegItem>[
+      if (snap.supportedKeyboardModes.contains(kKeyLegacyMode))
+        _HudSegItem(
+          label: translate('Legacy mode'),
+          selected: snap.keyboardMode == kKeyLegacyMode,
+          onTap: snap.viewOnly
+              ? null
+              : () => _exec(kShortcutActionKeyboardModeLegacy),
+        ),
+      if (snap.supportedKeyboardModes.contains(kKeyMapMode))
+        _HudSegItem(
+          label: translate('Map mode'),
+          selected: snap.keyboardMode == kKeyMapMode,
+          onTap:
+              snap.viewOnly ? null : () => _exec(kShortcutActionKeyboardModeMap),
+        ),
+      if (snap.supportedKeyboardModes.contains(kKeyTranslateMode))
+        _HudSegItem(
+          label: translate('Translate mode'),
+          selected: snap.keyboardMode == kKeyTranslateMode,
+          onTap: snap.viewOnly
+              ? null
+              : () => _exec(kShortcutActionKeyboardModeTranslate),
+        ),
+    ];
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
@@ -2103,6 +2509,104 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
             fixCommandId: kShortcutActionToggleViewOnly,
           ),
         _buildControlModeSwitch(palette, snap),
+
+        // Mobile touch / mouse mode & gestures (Opus segmented control + HudSwitch)
+        if (snap.isMobileClient && !snap.isPeerAndroid) ...[
+          _sectionHeader(
+            palette,
+            translate(snap.touchMode ? 'Touch mode' : 'Mouse mode'),
+            boundary: CommandBoundary.client,
+          ),
+          _segmentedBar(
+            palette,
+            [
+              _HudSegItem(
+                icon: Icons.mouse_outlined,
+                label: translate('Mouse mode'),
+                selected: !snap.touchMode,
+                onTap: () {
+                  if (snap.touchMode) {
+                    widget.onToggleMobileTouchMode?.call();
+                  }
+                },
+              ),
+              _HudSegItem(
+                icon: Icons.touch_app_outlined,
+                label: translate('Touch mode'),
+                selected: snap.touchMode,
+                onTap: () {
+                  if (!snap.touchMode) {
+                    widget.onToggleMobileTouchMode?.call();
+                  }
+                },
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          InkWell(
+            borderRadius: BorderRadius.circular(HudTokens.radiusMd),
+            onTap: () =>
+                widget.onTwoFingerScrollChanged?.call(!snap.twoFingerScroll),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+              child: Row(
+                children: [
+                  _iconBox(
+                    palette,
+                    Icons.swipe_vertical_outlined,
+                    color: snap.twoFingerScroll
+                        ? palette.accent
+                        : palette.mutedFg,
+                  ),
+                  const SizedBox(width: 11),
+                  Expanded(
+                    child: Text(
+                      translate('Two-finger scroll'),
+                      style: TextStyle(color: palette.fg, fontSize: 13),
+                    ),
+                  ),
+                  HudSwitch(
+                    value: snap.twoFingerScroll,
+                    onChanged: widget.onTwoFingerScrollChanged,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (widget.onToggleGestureHelp != null)
+            InkWell(
+              borderRadius: BorderRadius.circular(HudTokens.radiusMd),
+              onTap: widget.onToggleGestureHelp,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                child: Row(
+                  children: [
+                    _iconBox(
+                      palette,
+                      Icons.help_outline,
+                      color: widget.gestureHelpVisible == true
+                          ? palette.accent
+                          : palette.mutedFg,
+                    ),
+                    const SizedBox(width: 11),
+                    Expanded(
+                      child: Text(
+                        translate('Gesture help'),
+                        style: TextStyle(color: palette.fg, fontSize: 13),
+                      ),
+                    ),
+                    Icon(
+                      Icons.chevron_right,
+                      size: 16,
+                      color: palette.faintFg,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          _sectionDivider(palette),
+        ],
+
         _sectionHeader(
           palette,
           translate('Remote input'),
@@ -2113,7 +2617,8 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
           commandId: kShortcutActionToggleBlockInput,
           snap: snap,
           value: snap.blockInput,
-          description: translate('Lock the physical keyboard and mouse of the remote user'),
+          description: translate(
+              'Lock the physical keyboard and mouse of the remote user'),
         ),
         _toggleRow(
           palette,
@@ -2125,92 +2630,16 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
         ),
         _toggleRow(
           palette,
+          commandId: kHudCommandTogglePassThrough,
+          snap: snap,
+          value: snap.shortcutsPassThrough,
+        ),
+        _toggleRow(
+          palette,
           commandId: kShortcutActionToggleShowMyCursor,
           snap: snap,
           value: snap.showMyCursor,
         ),
-
-        // Mobile touch / mouse mode & gestures
-        if (snap.isMobileClient && !snap.isPeerAndroid) ...[
-          _sectionDivider(palette),
-          _sectionHeader(
-            palette,
-            translate(snap.touchMode ? 'Touch mode' : 'Mouse mode'),
-          ),
-          Row(
-            children: [
-              Expanded(
-                child: _segmentedChip(
-                  palette,
-                  icon: Icons.mouse_outlined,
-                  label: translate('Mouse mode'),
-                  selected: !snap.touchMode,
-                  onTap: () {
-                    if (snap.touchMode) {
-                      widget.onToggleMobileTouchMode?.call();
-                    }
-                  },
-                ),
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: _segmentedChip(
-                  palette,
-                  icon: Icons.touch_app_outlined,
-                  label: translate('Touch mode'),
-                  selected: snap.touchMode,
-                  onTap: () {
-                    if (!snap.touchMode) {
-                      widget.onToggleMobileTouchMode?.call();
-                    }
-                  },
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          InkWell(
-            borderRadius: BorderRadius.circular(8),
-            onTap: () =>
-                widget.onTwoFingerScrollChanged?.call(!snap.twoFingerScroll),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-              child: Row(
-                children: [
-                  Icon(Icons.swipe_vertical_outlined,
-                      size: 16, color: palette.mutedFg),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      translate('Two-finger scroll'),
-                      style: TextStyle(color: palette.fg, fontSize: 12.5),
-                    ),
-                  ),
-                  Transform.scale(
-                    scale: 0.78,
-                    child: Switch(
-                      value: snap.twoFingerScroll,
-                      onChanged: widget.onTwoFingerScrollChanged,
-                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          if (widget.onToggleGestureHelp != null)
-            Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: _segmentedChip(
-                palette,
-                icon: Icons.help_outline,
-                label: translate(
-                    widget.gestureHelpVisible == true ? 'Close' : 'Touch mode'),
-                selected: widget.gestureHelpVisible == true,
-                onTap: widget.onToggleGestureHelp,
-              ),
-            ),
-        ],
 
         // Android Peer navigation controls
         if (snap.isPeerAndroid &&
@@ -2224,54 +2653,47 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
             snap: snap,
             value: snap.mobileActionsOverlayVisible,
           ),
-          const SizedBox(height: 4),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: [
-              _segmentedChip(
+          const SizedBox(height: 6),
+          _actionCardGrid(
+            [
+              _actionCard(
                 palette,
                 icon: Icons.arrow_back,
                 label: translate('Back'),
-                selected: false,
                 onTap: () => _exec(kHudCommandMobileBack),
               ),
-              _segmentedChip(
+              _actionCard(
                 palette,
                 icon: Icons.home_outlined,
                 label: translate('Home'),
-                selected: false,
                 onTap: () => _exec(kHudCommandMobileHome),
               ),
-              _segmentedChip(
+              _actionCard(
                 palette,
                 icon: Icons.apps,
                 label: translate('Apps'),
-                selected: false,
                 onTap: () => _exec(kHudCommandMobileApps),
               ),
-              _segmentedChip(
+              _actionCard(
                 palette,
                 icon: Icons.volume_up_outlined,
                 label: translate('Volume up'),
-                selected: false,
                 onTap: () => _exec(kHudCommandMobileVolUp),
               ),
-              _segmentedChip(
+              _actionCard(
                 palette,
                 icon: Icons.volume_down_outlined,
                 label: translate('Volume down'),
-                selected: false,
                 onTap: () => _exec(kHudCommandMobileVolDown),
               ),
-              _segmentedChip(
+              _actionCard(
                 palette,
                 icon: Icons.power_settings_new,
                 label: translate('Power'),
-                selected: false,
                 onTap: () => _exec(kHudCommandMobilePower),
               ),
             ],
+            columns: 3,
           ),
         ],
 
@@ -2299,113 +2721,73 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
           snap: snap,
           value: snap.swapLeftRightMouse,
         ),
-        _actionRow(
-          palette,
-          commandId: kHudCommandTrackpadSpeed,
-          snap: snap,
-        ),
 
         // Tier 3 Advanced Input Protocol
-        if (snap.isDesktopClient || snap.waylandKeyboardResetVisible) ...[
-          _sectionDivider(palette),
-          _advancedExpander(
-            palette,
-            memoryKey: 'control',
-            summary: [
-              if (snap.supportedKeyboardModes.isNotEmpty)
+        _sectionDivider(palette),
+        _advancedExpander(
+          palette,
+          memoryKey: 'control',
+          summary: [
+            if (snap.supportedKeyboardModes.isNotEmpty)
+              translate('Keyboard mode'),
+            if (snap.isDesktopClient) translate('Local keyboard type'),
+            translate('Trackpad speed'),
+          ].join(' · '),
+          children: [
+            if (kbModeItems.isNotEmpty) ...[
+              _sectionHeader(
+                palette,
                 translate('Keyboard mode'),
-              translate('Local keyboard type'),
-            ].join(' · '),
-            children: [
-              if (snap.supportedKeyboardModes.isNotEmpty) ...[
-                _sectionHeader(
-                  palette,
-                  translate('Keyboard mode'),
-                  summary: snap.keyboardMode,
-                ),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    if (snap.supportedKeyboardModes.contains(kKeyLegacyMode))
-                      _segmentedChip(
-                        palette,
-                        label: translate('Legacy mode'),
-                        selected: snap.keyboardMode == kKeyLegacyMode,
-                        onTap: snap.viewOnly
-                            ? null
-                            : () => _exec(kShortcutActionKeyboardModeLegacy),
-                      ),
-                    if (snap.supportedKeyboardModes.contains(kKeyMapMode))
-                      _segmentedChip(
-                        palette,
-                        label: translate('Map mode'),
-                        selected: snap.keyboardMode == kKeyMapMode,
-                        onTap: snap.viewOnly
-                            ? null
-                            : () => _exec(kShortcutActionKeyboardModeMap),
-                      ),
-                    if (snap.supportedKeyboardModes.contains(kKeyTranslateMode))
-                      _segmentedChip(
-                        palette,
-                        label: '${translate('Translate mode')} beta',
-                        selected: snap.keyboardMode == kKeyTranslateMode,
-                        onTap: snap.viewOnly
-                            ? null
-                            : () => _exec(kShortcutActionKeyboardModeTranslate),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-              ],
-              _actionRow(
-                palette,
-                commandId: kHudCommandLocalKeyboardType,
-                snap: snap,
-                labelOverride:
-                    '${translate('Local keyboard type')}: ${KBLayoutType.value}',
+                boundary: CommandBoundary.host,
+                summary: snap.keyboardMode,
               ),
-              if (snap.supportedInputSources.length >= 2) ...[
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    for (final src in snap.supportedInputSources)
-                      _segmentedChip(
-                        palette,
-                        label: translate(src[1]),
-                        selected: snap.currentInputSource == src[0],
-                        onTap: snap.viewOnly
-                            ? null
-                            : () async {
-                                await stateGlobal.setInputSource(
-                                    ffi.sessionId, src[0]);
-                                if (isMacOS) ffi.inputModel.enterOrLeave(false);
-                                await ffi.ffiModel.checkDesktopKeyboardMode();
-                                await ffi.inputModel.updateKeyboardMode();
-                                unawaited(widget.store.refreshAsync(ffi));
-                              },
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-              ],
-              _toggleRow(
-                palette,
-                commandId: kHudCommandTogglePassThrough,
-                snap: snap,
-                value: snap.shortcutsPassThrough,
-              ),
-              _actionRow(
-                palette,
-                commandId: kHudCommandResetWaylandKeyboard,
-                snap: snap,
-                dismiss: false,
-              ),
+              _segmentedBar(palette, kbModeItems),
+              const SizedBox(height: 8),
             ],
-          ),
-        ],
+            _actionRow(
+              palette,
+              commandId: kHudCommandLocalKeyboardType,
+              snap: snap,
+              labelOverride:
+                  '${translate('Local keyboard type')}: ${KBLayoutType.value}',
+            ),
+            if (snap.supportedInputSources.length >= 2) ...[
+              const SizedBox(height: 6),
+              _segmentedBar(
+                palette,
+                [
+                  for (final src in snap.supportedInputSources)
+                    _HudSegItem(
+                      label: translate(src[1]),
+                      selected: snap.currentInputSource == src[0],
+                      onTap: snap.viewOnly
+                          ? null
+                          : () async {
+                              await stateGlobal.setInputSource(
+                                  ffi.sessionId, src[0]);
+                              if (isMacOS) ffi.inputModel.enterOrLeave(false);
+                              await ffi.ffiModel.checkDesktopKeyboardMode();
+                              await ffi.inputModel.updateKeyboardMode();
+                              unawaited(widget.store.refreshAsync(ffi));
+                            },
+                    ),
+                ],
+              ),
+              const SizedBox(height: 8),
+            ],
+            _actionRow(
+              palette,
+              commandId: kHudCommandTrackpadSpeed,
+              snap: snap,
+            ),
+            _actionRow(
+              palette,
+              commandId: kHudCommandResetWaylandKeyboard,
+              snap: snap,
+              dismiss: false,
+            ),
+          ],
+        ),
         _unsupportedFooter(palette, CommandDomain.control, snap),
       ],
     );
@@ -2638,7 +3020,7 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (lanes.isNotEmpty)
+        if (lanes.isNotEmpty) ...[
           HudChannelTunnel(
             localTitle: translate('Local'),
             localSubtitle: localPlatform,
@@ -2649,7 +3031,9 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
             remoteSubtitle: pi.hostname.isNotEmpty ? pi.hostname : widget.id,
             lanes: lanes,
           ),
-        const SizedBox(height: 8),
+          _sectionDivider(palette),
+        ],
+        _sectionHeader(palette, translate('One-time actions')),
         _actionRow(
           palette,
           commandId: kShortcutActionSendClipboardKeystrokes,
@@ -2779,17 +3163,39 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
       final w = ((maxW - 16) / 3).floorToDouble();
       final tiles = <Widget>[
         if (showSubSessions) ...[
-          _toolTile(palette, snap,
-              commandId: kHudCommandOpenFileTransfer, external: true, width: w),
-          _toolTile(palette, snap,
-              commandId: kHudCommandOpenTerminal,
-              label: '${translate('Terminal')} (beta)',
-              external: true,
-              width: w),
-          _toolTile(palette, snap,
-              commandId: kHudCommandOpenTcpTunneling, external: true, width: w),
-          _toolTile(palette, snap,
-              commandId: kHudCommandOpenViewCamera, external: true, width: w),
+          _toolTile(
+            palette,
+            snap,
+            commandId: kHudCommandOpenFileTransfer,
+            meta: translate('Opens in a new window'),
+            external: true,
+            width: w,
+          ),
+          _toolTile(
+            palette,
+            snap,
+            commandId: kHudCommandOpenTerminal,
+            label: '${translate('Terminal')} (beta)',
+            meta: 'Shell',
+            external: true,
+            width: w,
+          ),
+          _toolTile(
+            palette,
+            snap,
+            commandId: kHudCommandOpenTcpTunneling,
+            meta: 'TCP',
+            external: true,
+            width: w,
+          ),
+          _toolTile(
+            palette,
+            snap,
+            commandId: kHudCommandOpenViewCamera,
+            meta: translate('Opens in a new window'),
+            external: true,
+            width: w,
+          ),
         ],
         _toolTile(
           palette,
@@ -2798,6 +3204,7 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
           label: translate(snap.isRecording
               ? 'Stop session recording'
               : 'Start session recording'),
+          meta: translate('Local'),
           active: snap.isRecording,
           startedAt: snap.recordingStartedAt,
           width: w,
@@ -2809,6 +3216,7 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
           label: snap.screenshotCooldownSeconds > 0
               ? '${translate('Taking screenshot')} (${snap.screenshotCooldownSeconds}s)'
               : translate('Take screenshot'),
+          meta: 'PNG',
           width: w,
         ),
       ];
@@ -2841,6 +3249,85 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
 
   // ── 5. Collaboration & Comms Domain ────────────────────────────────────────
 
+  Widget _collabCard(
+    HudSurfacePalette palette, {
+    required IconData icon,
+    required String title,
+    required Widget subtitle,
+    required VoidCallback? onTap,
+    Widget? badge,
+    Widget? bottomAction,
+    bool activeCall = false,
+  }) {
+    final enabled = onTap != null || bottomAction != null;
+    return Material(
+      type: MaterialType.transparency,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(HudTokens.radiusLg - 2),
+        onTap: onTap,
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 96),
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: activeCall ? palette.successBg : palette.hoverFill,
+            borderRadius: BorderRadius.circular(HudTokens.radiusLg - 2),
+            border: Border.all(
+              color: activeCall
+                  ? palette.successFg.withOpacity(0.32)
+                  : Colors.transparent,
+            ),
+          ),
+          child: Opacity(
+            opacity: enabled ? 1.0 : 0.45,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      width: 30,
+                      height: 30,
+                      decoration: BoxDecoration(
+                        color: palette.surface(HudSurfaceLevel.glassStrong),
+                        borderRadius: BorderRadius.circular(9),
+                        border: Border.all(color: palette.border),
+                      ),
+                      child: Icon(
+                        icon,
+                        size: 16,
+                        color: activeCall ? palette.successFg : palette.fg,
+                      ),
+                    ),
+                    const Spacer(),
+                    if (badge != null) badge,
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: palette.fg,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                subtitle,
+                if (bottomAction != null) ...[
+                  const SizedBox(height: 10),
+                  bottomAction,
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildCollabDomain(
     BuildContext context,
     HudSurfacePalette palette,
@@ -2848,20 +3335,32 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
   ) {
     final inCall = snap.voiceCallStatus == VoiceCallStatus.connected ||
         snap.voiceCallStatus == VoiceCallStatus.waitingForResponse;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        _sectionHeader(
+    final showVoice =
+        !snap.isWebClient && !snap.isIOSClient && snap.isVoiceCallSupported;
+    final chatAvail =
+        SessionCommandRegistry.byId(kShortcutActionToggleChat)?.evaluate(snap);
+    final noteAvail =
+        SessionCommandRegistry.byId(kHudCommandOpenNote)?.evaluate(snap);
+
+    final cards = <Widget>[
+      if (chatAvail != null && chatAvail is! CommandHidden)
+        _collabCard(
           palette,
-          translate('Collaboration'),
-          boundary: CommandBoundary.channel,
-        ),
-        _actionRow(
-          palette,
-          commandId: kShortcutActionToggleChat,
-          snap: snap,
-          trailing: snap.unreadChatCount > 0
+          icon: Icons.chat_bubble_outline,
+          title: translate('Text chat'),
+          subtitle: Text(
+            snap.unreadChatCount > 0
+                ? '${snap.unreadChatCount}'
+                : translate('Channels'),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color:
+                  snap.unreadChatCount > 0 ? palette.accent : palette.faintFg,
+              fontSize: 11,
+            ),
+          ),
+          badge: snap.unreadChatCount > 0
               ? Container(
                   padding:
                       const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
@@ -2879,151 +3378,194 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
                   ),
                 )
               : null,
+          onTap: chatAvail is CommandAvailable
+              ? () => _exec(kShortcutActionToggleChat, dismiss: true)
+              : null,
         ),
-        if (!snap.isWebClient &&
-            !snap.isIOSClient &&
-            snap.isVoiceCallSupported) ...[
-          const SizedBox(height: 4),
+      if (showVoice)
+        _collabCard(
+          palette,
+          icon: inCall ? Icons.call : Icons.call_outlined,
+          title: translate('Voice call'),
+          activeCall: snap.voiceCallStatus == VoiceCallStatus.connected,
+          subtitle: snap.voiceCallStatus == VoiceCallStatus.connected &&
+                  snap.voiceCallStartedAt != null
+              ? HudElapsedText(
+                  startedAt: snap.voiceCallStartedAt!,
+                  style: TextStyle(
+                    color: palette.successFg,
+                    fontSize: 11,
+                    fontFamily: HudTokens.monoFamily,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                )
+              : Text(
+                  translate(snap.voiceCallStatus ==
+                          VoiceCallStatus.waitingForResponse
+                      ? 'Waiting'
+                      : 'Voice call'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: palette.faintFg, fontSize: 11),
+                ),
+          onTap: inCall ? null : () => _exec(kShortcutActionToggleVoiceCall),
+          bottomAction: inCall
+              ? InkWell(
+                  borderRadius: BorderRadius.circular(7),
+                  onTap: () => _exec(kShortcutActionToggleVoiceCall),
+                  child: Container(
+                    height: 24,
+                    padding: const EdgeInsets.symmetric(horizontal: 9),
+                    decoration: BoxDecoration(
+                      color: palette.dangerFg,
+                      borderRadius: BorderRadius.circular(7),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.call_end,
+                            size: 12, color: Colors.white),
+                        const SizedBox(width: 5),
+                        Text(
+                          translate('Stop voice call'),
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              : null,
+        ),
+      if (noteAvail != null && noteAvail is! CommandHidden)
+        _collabCard(
+          palette,
+          icon: Icons.sticky_note_2_outlined,
+          title: translate('Note'),
+          subtitle: Text(
+            translate('Local'),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(color: palette.faintFg, fontSize: 11),
+          ),
+          onTap: noteAvail is CommandAvailable
+              ? () => _exec(kHudCommandOpenNote, dismiss: true)
+              : null,
+        ),
+    ];
+
+    final peerTitle = pi.username.trim().isNotEmpty
+        ? pi.username.trim()
+        : (pi.hostname.trim().isNotEmpty ? pi.hostname.trim() : widget.id);
+    final peerSubtitle =
+        pi.hostname.trim().isNotEmpty && pi.hostname.trim() != peerTitle
+            ? '${pi.hostname.trim()} · ${widget.id}'
+            : widget.id;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (cards.isNotEmpty) _actionCardGrid(cards, columns: cards.length),
+        if (showVoice &&
+            snap.voiceCallStatus == VoiceCallStatus.connected &&
+            snap.isDesktopClient) ...[
+          const SizedBox(height: 10),
           Container(
             padding: const EdgeInsets.all(8),
             decoration: BoxDecoration(
-              color: inCall ? palette.successBg : palette.subtleFill,
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(
-                color: inCall
-                    ? palette.successFg.withOpacity(0.45)
-                    : palette.border,
-              ),
+              color: palette.subtleFill,
+              borderRadius: BorderRadius.circular(HudTokens.radiusMd),
+              border: Border.all(color: palette.border),
             ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Row(
+            child: AudioInput(
+              isCm: false,
+              isVoiceCall: true,
+              builder: (devices, currentDevice, setDevice) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(
-                      inCall ? Icons.call : Icons.call_outlined,
-                      size: 16,
-                      color: inCall ? palette.successFg : palette.mutedFg,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            translate(inCall
-                                ? (snap.voiceCallStatus ==
-                                        VoiceCallStatus.waitingForResponse
-                                    ? 'Waiting'
-                                    : 'Voice call')
-                                : 'Voice call'),
-                            style: TextStyle(
-                              color: palette.fg,
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          if (snap.voiceCallStatus ==
-                                  VoiceCallStatus.connected &&
-                              snap.voiceCallStartedAt != null)
-                            HudElapsedText(
-                              startedAt: snap.voiceCallStartedAt!,
-                              style: TextStyle(
-                                color: palette.successFg,
-                                fontSize: 11,
-                                fontFeatures: const [
-                                  FontFeature.tabularFigures()
-                                ],
+                    for (final d in devices)
+                      InkWell(
+                        borderRadius: BorderRadius.circular(6),
+                        onTap: () {
+                          setDevice(d);
+                          setState(() {});
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 6, vertical: 5),
+                          child: Row(
+                            children: [
+                              Icon(
+                                d == currentDevice
+                                    ? Icons.radio_button_checked
+                                    : Icons.radio_button_unchecked,
+                                size: 14,
+                                color: d == currentDevice
+                                    ? palette.accent
+                                    : palette.mutedFg,
                               ),
-                            ),
-                        ],
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  d,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: palette.fg,
+                                    fontSize: 11.5,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
+                  ],
+                );
+              },
+            ),
+          ),
+        ],
+        _sectionDivider(palette),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+          child: Row(
+            children: [
+              _iconBox(palette, Icons.person_outline),
+              const SizedBox(width: 11),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      peerTitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: palette.fg, fontSize: 13),
                     ),
-                    TextButton(
-                      style: TextButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 10, vertical: 4),
-                        minimumSize: Size.zero,
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        backgroundColor:
-                            inCall ? palette.dangerBg : palette.accent,
-                        foregroundColor:
-                            inCall ? palette.dangerFg : Colors.white,
-                      ),
-                      onPressed: () => _exec(kShortcutActionToggleVoiceCall),
-                      child: Text(
-                        translate(inCall ? 'Stop voice call' : 'Voice call'),
-                        style: const TextStyle(fontSize: 11.5),
+                    Text(
+                      peerSubtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: palette.faintFg,
+                        fontSize: 11.5,
+                        fontFamily: HudTokens.monoFamily,
                       ),
                     ),
                   ],
                 ),
-                if (snap.voiceCallStatus == VoiceCallStatus.connected &&
-                    snap.isDesktopClient)
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(minHeight: 36),
-                    child: Padding(
-                      padding: const EdgeInsets.only(top: 6),
-                      child: AudioInput(
-                        isCm: false,
-                        isVoiceCall: true,
-                        builder: (devices, currentDevice, setDevice) {
-                          return Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              for (final d in devices)
-                                InkWell(
-                                  borderRadius: BorderRadius.circular(6),
-                                  onTap: () {
-                                    setDevice(d);
-                                    setState(() {});
-                                  },
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                        horizontal: 6, vertical: 5),
-                                    child: Row(
-                                      children: [
-                                        Icon(
-                                          d == currentDevice
-                                              ? Icons.radio_button_checked
-                                              : Icons.radio_button_unchecked,
-                                          size: 14,
-                                          color: d == currentDevice
-                                              ? palette.accent
-                                              : palette.mutedFg,
-                                        ),
-                                        const SizedBox(width: 6),
-                                        Expanded(
-                                          child: Text(
-                                            d,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: TextStyle(
-                                              color: palette.fg,
-                                              fontSize: 11.5,
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                            ],
-                          );
-                        },
-                      ),
-                    ),
-                  ),
-              ],
-            ),
+              ),
+            ],
           ),
-        ],
-        const SizedBox(height: 8),
-        _actionRow(palette, commandId: kHudCommandOpenNote, snap: snap),
-        _actionRow(palette, commandId: kHudCommandCopyFingerprint, snap: snap),
+        ),
         _unsupportedFooter(palette, CommandDomain.collab, snap),
       ],
     );
@@ -3041,6 +3583,8 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
             snap.privacyModeActive.isNotEmpty) &&
         (snap.supportsPrivacyModeFeature || snap.privacyModeActive.isNotEmpty) &&
         (snap.keyboardEnabled || snap.privacyModeActive.isNotEmpty);
+    final fp = FingerprintState.find(widget.id).value;
+    final fpPreview = fp.length > 24 ? '${fp.substring(0, 24)}\u2026' : fp;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -3067,6 +3611,8 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
           snap: snap,
           value: snap.lockAfterSessionEnd,
         ),
+        _sectionDivider(palette),
+        _sectionHeader(palette, translate('Identity & permissions')),
         _actionRow(
           palette,
           commandId: kHudCommandRequestElevation,
@@ -3085,6 +3631,12 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
             icon: Icon(Icons.edit_outlined, color: palette.accent),
           ),
         ),
+        _actionRow(
+          palette,
+          commandId: kHudCommandCopyFingerprint,
+          snap: snap,
+          description: fpPreview.isNotEmpty ? fpPreview : null,
+        ),
 
         // Spatially and visually isolated Danger Zone (Slip Prevention)
         _sectionDivider(palette),
@@ -3099,36 +3651,39 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Row(
-                children: [
-                  Icon(Icons.warning_amber_rounded,
-                      size: 14, color: palette.dangerFg),
-                  const SizedBox(width: 6),
-                  Text(
-                    translate('Danger zone'),
-                    style: TextStyle(
-                      color: palette.dangerFg,
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w700,
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                child: Row(
+                  children: [
+                    Icon(Icons.warning_amber_rounded,
+                        size: 14, color: palette.dangerFg),
+                    const SizedBox(width: 6),
+                    Text(
+                      translate('Danger zone'),
+                      style: TextStyle(
+                        color: palette.dangerFg,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
-                  ),
-                  const Spacer(),
-                  Text(
-                    translate('Requires confirmation'),
-                    style: TextStyle(color: palette.faintFg, fontSize: 10.5),
-                  ),
-                ],
+                    const Spacer(),
+                    Text(
+                      translate('Requires confirmation'),
+                      style: TextStyle(color: palette.faintFg, fontSize: 10.5),
+                    ),
+                  ],
+                ),
               ),
-              const SizedBox(height: 6),
+              const SizedBox(height: 4),
               _actionRow(
                 palette,
-                commandId: kShortcutActionInsertLock,
+                commandId: kShortcutActionSendCtrlAltDel,
                 snap: snap,
                 danger: true,
               ),
               _actionRow(
                 palette,
-                commandId: kShortcutActionSendCtrlAltDel,
+                commandId: kShortcutActionInsertLock,
                 snap: snap,
                 danger: true,
               ),
@@ -3141,6 +3696,12 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
               _actionRow(
                 palette,
                 commandId: kShortcutActionRestartRemote,
+                snap: snap,
+                danger: true,
+              ),
+              _actionRow(
+                palette,
+                commandId: kHudCommandDisconnect,
                 snap: snap,
                 danger: true,
               ),
@@ -3157,144 +3718,112 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
     SessionCapabilitySnapshot snap,
   ) {
     final active = snap.privacyModeActive;
+    final isOn = active.isNotEmpty;
     final hasPerm = snap.permPrivacyMode;
     final blockedByViewOnly = snap.viewOnly;
     final impls = snap.privacyModeImpls;
+    final toggleDisabled = blockedByViewOnly || (!hasPerm && !isOn);
+    final defaultImplArg = impls.isNotEmpty ? impls[0][0] : null;
+    final dim = toggleDisabled ? 0.42 : 1.0;
 
-    if (impls.length <= 1) {
-      final disabled = blockedByViewOnly || (!hasPerm && active.isEmpty);
-      final singleImplArg = impls.length == 1 ? impls[0][0] : null;
-      return Padding(
-        padding: const EdgeInsets.only(bottom: 4),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(8),
-          onTap: disabled
-              ? null
-              : () => _exec(
-                    active.isNotEmpty
-                        ? kHudCommandExitPrivacyMode
-                        : kShortcutActionPrivacyMode1,
-                    arg: singleImplArg,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(bottom: 2),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(HudTokens.radiusMd),
+            onTap: toggleDisabled
+                ? null
+                : () => _exec(
+                      isOn
+                          ? kHudCommandExitPrivacyMode
+                          : kShortcutActionPrivacyMode1,
+                      arg: defaultImplArg,
+                    ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+              child: Row(
+                children: [
+                  Opacity(
+                    opacity: dim,
+                    child: _iconBox(
+                      palette,
+                      Icons.visibility_off_outlined,
+                      color: isOn ? palette.privacyFg : palette.mutedFg,
+                      fill: isOn ? palette.privacyBg : null,
+                    ),
                   ),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
-            decoration: BoxDecoration(
-              color: active.isNotEmpty ? palette.privacyBg : palette.subtleFill,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(
-                color: active.isNotEmpty
-                    ? palette.privacyFg.withOpacity(0.55)
-                    : palette.border,
-              ),
-            ),
-            child: Row(
-              children: [
-                Icon(
-                  Icons.visibility_off_outlined,
-                  size: 16,
-                  color: active.isNotEmpty ? palette.privacyFg : palette.mutedFg,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        translate('Privacy mode'),
-                        style: TextStyle(color: palette.fg, fontSize: 12.5),
-                      ),
-                      if (disabled)
-                        _disabledReasonRow(
-                          palette,
-                          blockedByViewOnly
-                              ? const CommandDisabled(
-                                  'Unavailable in View Mode',
-                                  quickFixCommandId:
-                                      kShortcutActionToggleViewOnly,
-                                )
-                              : const CommandDisabled(
-                                  'Disabled by remote permissions'),
+                  const SizedBox(width: 11),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Opacity(
+                          opacity: dim,
+                          child: Text(
+                            translate('Privacy mode'),
+                            style: TextStyle(color: palette.fg, fontSize: 13),
+                          ),
                         ),
-                    ],
+                        if (toggleDisabled)
+                          _disabledReasonRow(
+                            palette,
+                            blockedByViewOnly
+                                ? const CommandDisabled(
+                                    'Unavailable in View Mode',
+                                    quickFixCommandId:
+                                        kShortcutActionToggleViewOnly,
+                                  )
+                                : const CommandDisabled(
+                                    'Disabled by remote permissions'),
+                          ),
+                      ],
+                    ),
                   ),
-                ),
-                Transform.scale(
-                  scale: 0.78,
-                  child: Switch(
-                    value: active.isNotEmpty,
-                    onChanged: disabled
+                  const SizedBox(width: 8),
+                  HudSwitch(
+                    value: isOn,
+                    onChanged: toggleDisabled
                         ? null
                         : (_) => _exec(
-                              active.isNotEmpty
+                              isOn
                                   ? kHudCommandExitPrivacyMode
                                   : kShortcutActionPrivacyMode1,
-                              arg: singleImplArg,
+                              arg: defaultImplArg,
                             ),
-                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
-                ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        if (impls.length > 1)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(6, 2, 6, 6),
+            child: Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final impl in impls)
+                  _segmentedChip(
+                    palette,
+                    icon: active == impl[0] ? Icons.check : null,
+                    label: translate(impl[1]),
+                    selected: active == impl[0],
+                    onTap: blockedByViewOnly || (!hasPerm && active != impl[0])
+                        ? null
+                        : () => _exec(
+                              kShortcutActionPrivacyMode1,
+                              arg: impl[0],
+                            ),
+                  ),
               ],
             ),
           ),
-        ),
-      );
-    }
-
-    return Container(
-      margin: const EdgeInsets.only(bottom: 6),
-      padding: const EdgeInsets.all(8),
-      decoration: BoxDecoration(
-        color: active.isNotEmpty ? palette.privacyBg : palette.subtleFill,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(
-          color: active.isNotEmpty
-              ? palette.privacyFg.withOpacity(0.55)
-              : palette.border,
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          _sectionHeader(
-            palette,
-            translate('Privacy mode'),
-            summary: active.isNotEmpty ? 'ON' : 'OFF',
-          ),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: [
-              for (final impl in impls)
-                _segmentedChip(
-                  palette,
-                  icon: active == impl[0] ? Icons.check : null,
-                  label: translate(impl[1]),
-                  selected: active == impl[0],
-                  onTap: blockedByViewOnly || (!hasPerm && active != impl[0])
-                      ? null
-                      : () => _exec(
-                            kShortcutActionPrivacyMode1,
-                            arg: impl[0],
-                          ),
-                ),
-            ],
-          ),
-          if (blockedByViewOnly)
-            _disabledReasonRow(
-              palette,
-              const CommandDisabled(
-                'Unavailable in View Mode',
-                quickFixCommandId: kShortcutActionToggleViewOnly,
-              ),
-            )
-          else if (!hasPerm && active.isEmpty)
-            _disabledReasonRow(
-              palette,
-              const CommandDisabled('Disabled by remote permissions'),
-            ),
-        ],
-      ),
+      ],
     );
   }
 
@@ -3412,8 +3941,22 @@ List<HudMonitorRect> hudMonitorRectsOf(PeerInfo pi) {
   ];
 }
 
-/// Tier 2 popover / drawer header: domain icon, title, live current-value
-/// summary (ticks every second while recording or in a call) and close.
+class _HudSegItem {
+  final String label;
+  final bool selected;
+  final VoidCallback? onTap;
+  final IconData? icon;
+
+  const _HudSegItem({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+    this.icon,
+  });
+}
+
+/// Tier 2 popover / drawer header: domain icon, title + uppercase English
+/// domain tag, live current-value summary, and close button.
 class HudDomainPopoverHeader extends StatelessWidget {
   final CommandDomain domain;
   final SessionCapabilityStore store;
@@ -3435,6 +3978,12 @@ class HudDomainPopoverHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = HudSurfacePalette.of(context);
+    final title = translate(
+      titleKey ?? SessionCommandRegistry.domainTitleKey(domain),
+    );
+    final code = SessionCommandRegistry.domainCode(domain);
+    final showCode = !title.toUpperCase().contains(code);
+
     return Container(
       padding: padding,
       decoration: BoxDecoration(
@@ -3446,7 +3995,7 @@ class HudDomainPopoverHeader extends StatelessWidget {
             width: 32,
             height: 32,
             decoration: BoxDecoration(
-              color: palette.subtleFill,
+              color: palette.hoverFill,
               borderRadius: BorderRadius.circular(HudTokens.radiusMd),
             ),
             child: Icon(
@@ -3461,16 +4010,34 @@ class HudDomainPopoverHeader extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(
-                  translate(
-                      titleKey ?? SessionCommandRegistry.domainTitleKey(domain)),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: palette.fg,
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                  ),
+                Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: palette.fg,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    if (showCode) ...[
+                      const SizedBox(width: 8),
+                      Text(
+                        code,
+                        maxLines: 1,
+                        style: TextStyle(
+                          color: palette.faintFg,
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w500,
+                          letterSpacing: 0.4,
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
                 const SizedBox(height: 2),
                 Obx(() {
