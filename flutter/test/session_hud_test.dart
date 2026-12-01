@@ -948,4 +948,106 @@ void main() {
       expect(find.byIcon(Icons.check), findsNothing);
     });
   });
+
+  group('Opus 5.5 HUD Redesign (dual-zone badges, danger specs, quick fixes)',
+      () {
+    testWidgets(
+        'HudActiveBadgesStrip separates body tap (open domain) from close icon (exit)',
+        (tester) async {
+      final bodyTaps = <CommandDomain>[];
+      final exitTaps = <String>[];
+      final badges = computeActiveStatusBadges(
+        const SessionCapabilitySnapshot(
+          viewOnly: true,
+          muted: true,
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: HudActiveBadgesStrip(
+              badges: badges,
+              maxVisible: 3,
+              onTapBadgeBody: (b) => bodyTaps.add(b.ownerDomain),
+              onExitBadge: (b) => exitTaps.add(b.id),
+            ),
+          ),
+        ),
+      );
+
+      // Tapping the label body opens the owning domain without exiting.
+      await tester.tap(find.text('View Mode'));
+      await tester.pump();
+      expect(bodyTaps, [CommandDomain.control]);
+      expect(exitTaps, isEmpty);
+
+      // Tapping the trailing close icon exits the mode without opening popover.
+      await tester.tap(find.byIcon(Icons.close).first);
+      await tester.pump();
+      expect(exitTaps, ['view_only']);
+      expect(bodyTaps, [CommandDomain.control]);
+    });
+
+    test(
+        'HudDangerConfirmSpec builds dynamic consequences from live session state',
+        () {
+      const snap = SessionCapabilitySnapshot(
+        isRecording: true,
+        voiceCallStatus: VoiceCallStatus.connected,
+        lockAfterSessionEnd: true,
+      );
+      final spec = HudDangerConfirmSpec.forCommand(
+        kHudCommandDisconnect,
+        snap,
+        peerLabel: 'studio-mac (123 456 789)',
+      )!;
+      final texts = spec.consequences.map((c) => c.text).toList();
+      expect(spec.titleKey, 'End this session?');
+      expect(texts, contains('studio-mac (123 456 789)'));
+      expect(texts, contains('Recording will stop and be saved locally'));
+      expect(texts, contains('The voice call will be hung up'));
+      expect(texts, contains('The remote device will lock after disconnecting'));
+    });
+
+    test('Pinyin search and channel/codec quick-fix rules work end-to-end', () {
+      const snap = SessionCapabilitySnapshot(
+        connType: ConnType.defaultConn,
+        isDesktopClient: true,
+        supportsFileClipboard: true,
+        keyboardEnabled: true,
+        permAudio: true,
+        permClipboard: true,
+        permFile: true,
+        disableClipboard: true,
+        codecPreference: 'h264',
+        activeCodecFormat: 'H264',
+        codecAv1Supported: true,
+        peerVersion: '1.3.0',
+        peerPlatform: kPeerPlatformWindows,
+      );
+
+      final pinyinMute = SessionCommandRegistry.search('jingyin', snap);
+      expect(
+        pinyinMute.any((m) => m.descriptor.id == kShortcutActionToggleMute),
+        isTrue,
+      );
+
+      final fileCopy = SessionCommandRegistry.byId(
+        kShortcutActionToggleEnableFileCopyPaste,
+      )!
+          .evaluate(snap) as CommandDisabled;
+      expect(fileCopy.reasonKey, 'Requires the clipboard channel');
+      expect(
+        fileCopy.quickFixCommandId,
+        kShortcutActionToggleDisableClipboard,
+      );
+
+      final i444 =
+          SessionCommandRegistry.byId(kShortcutActionToggleTrueColor)!
+              .evaluate(snap) as CommandDisabled;
+      expect(i444.reasonKey, 'Requires the AV1 or VP9 codec');
+      expect(i444.quickFixCommandId, kShortcutActionCodecAv1);
+    });
+  });
 }

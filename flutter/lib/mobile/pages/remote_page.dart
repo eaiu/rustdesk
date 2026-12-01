@@ -700,7 +700,14 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                     );
                   }
                 },
-                onRequestDisconnect: () => clientClose(sessionId, gFFI),
+                onRequestDisconnect: () async {
+                  if (allowAskForNoteAtEndOfConnection(gFFI, true)) {
+                    if (await showConnEndAuditDialogCloseCanceled(ffi: gFFI)) {
+                      return;
+                    }
+                  }
+                  closeConnection();
+                },
                 onPrepareOverlayInteraction: _prepareHudOverlayInteraction,
                 onOverlayInteractionClosed: _onHudOverlayClosed,
               ),
