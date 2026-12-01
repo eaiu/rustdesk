@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -67,6 +68,24 @@ bool shouldMobileDisableAndroidSoftKeyboardOnHide({
     !hudAllowsSoftKeyboard &&
     peerReady;
 
+EdgeInsets computeKeyHelpBarPadding({
+  required bool isLandscape,
+  required EdgeInsets viewPadding,
+  required EdgeInsets viewInsets,
+  required EdgeInsets systemGestureInsets,
+}) {
+  final bottomSafe = viewInsets.bottom > 0
+      ? 0.0
+      : (isLandscape ? math.max(8.0, viewPadding.bottom) : viewPadding.bottom);
+  if (!isLandscape) {
+    return EdgeInsets.fromLTRB(6.0, 0.0, 8.0, bottomSafe);
+  }
+  final leftPad = math.max(14.0, systemGestureInsets.left - viewPadding.left);
+  final rightPad =
+      math.max(24.0, systemGestureInsets.right - viewPadding.right);
+  return EdgeInsets.fromLTRB(leftPad, 0.0, rightPad, bottomSafe);
+}
+
 bool handleMobileLocalKeyEvent(KeyEvent event,
     {required bool remoteFocused, required InputModel inputModel}) {
   if (event is KeyUpEvent && inputModel.isViewOnly) {
@@ -125,9 +144,19 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   final _keepAlive = SessionKeepAlive();
   final _screenRotation = MobileScreenRotationController();
 
+  static const EventChannel _androidImeVisibilityChannel =
+      EventChannel('org.rustdesk.rustdesk/ime_visibility');
+
   final keyboardVisibilityController = KeyboardVisibilityController();
   late final StreamSubscription<bool> keyboardSubscription;
+  StreamSubscription<dynamic>? _androidImeSubscription;
+  bool _useNativeAndroidImeVisibility = false;
+  bool _nativeAndroidImeVisible = false;
   final FocusNode _mobileFocusNode = FocusNode();
+
+  bool get _isSoftKeyboardVisible => _useNativeAndroidImeVisibility
+      ? _nativeAndroidImeVisible
+      : keyboardVisibilityController.isVisible;
   final FocusNode _physicalFocusNode = FocusNode();
   var _showEdit = false; // use soft keyboard
   bool _openingSoftKeyboard = false;
@@ -195,7 +224,30 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     gFFI.inputModel.listenToMouse(true);
     gFFI.qualityMonitorModel.checkShowQualityMonitor(sessionId);
     keyboardSubscription =
-        keyboardVisibilityController.onChange.listen(onSoftKeyboardChanged);
+        keyboardVisibilityController.onChange.listen((visible) {
+      if (!_useNativeAndroidImeVisibility) {
+        onSoftKeyboardChanged(visible);
+      }
+    });
+    if (isAndroid) {
+      _androidImeSubscription = _androidImeVisibilityChannel
+          .receiveBroadcastStream()
+          .listen(
+        (dynamic event) {
+          if (event is! bool || !mounted) return;
+          final wasNative = _useNativeAndroidImeVisibility;
+          final prevVisible = _nativeAndroidImeVisible;
+          _useNativeAndroidImeVisibility = true;
+          _nativeAndroidImeVisible = event;
+          if (wasNative ? prevVisible != event : event) {
+            onSoftKeyboardChanged(event);
+          }
+        },
+        onError: (_) {
+          _useNativeAndroidImeVisibility = false;
+        },
+      );
+    }
     gFFI.chatModel
         .changeCurrentKey(MessageKey(widget.id, ChatModel.clientModeID));
     _blockableOverlayState.applyFfi(gFFI);
@@ -205,8 +257,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       if (gFFI.recordingModel.start) {
         showToast(translate('Automatically record outgoing sessions'));
       }
-      _disableAndroidSoftKeyboard(
-          isKeyboardVisible: keyboardVisibilityController.isVisible);
+      _disableAndroidSoftKeyboard(isKeyboardVisible: _isSoftKeyboardVisible);
       // Bind all session shortcut actions directly from the Single-Source
       // Command Registry and pre-warm capability snapshot for zero-jitter HUD.
       if (mounted) {
@@ -245,8 +296,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             peerReady: gFFI.ffiModel.pi.version.isNotEmpty,
           ) &&
           !_showEdit) {
-        _disableAndroidSoftKeyboard(
-            isKeyboardVisible: keyboardVisibilityController.isVisible);
+        _disableAndroidSoftKeyboard(isKeyboardVisible: _isSoftKeyboardVisible);
       }
     });
     if (gFFI.ffiModel.pi.isSet.value) {
@@ -292,6 +342,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         overlays: SystemUiOverlay.values);
     WakelockManager.disable(_uniqueKey);
     await keyboardSubscription.cancel();
+    await _androidImeSubscription?.cancel();
     SessionCapabilityStore.release(widget.id);
     removeSharedStates(widget.id);
     // `on_voice_call_closed` should be called when the connection is ended.
@@ -464,6 +515,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       )) {
         gFFI.invokeMethod("enable_soft_keyboard", false);
       }
+      if (isAndroid &&
+          !gFFI.chatModel.inputNode.hasFocus &&
+          !gFFI.dialogManager.hasActiveDialog &&
+          !_hudAllowsSoftKeyboard) {
+        _physicalFocusNode.requestFocus();
+      }
 
       // Workaround for iOS: physical keyboard input fails after virtual keyboard is hidden
       // https://github.com/flutter/flutter/issues/39900
@@ -609,6 +666,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         _showEdit = false;
         gFFI.invokeMethod("enable_soft_keyboard", false);
         _mobileFocusNode.unfocus();
+        unawaited(
+          SystemChannels.textInput
+              .invokeMethod<void>('TextInput.hide')
+              .catchError((_) {}),
+        );
+        SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
         _physicalFocusNode.requestFocus();
       } else if (_showGestureHelp) {
         _showGestureHelp = false;
@@ -620,8 +683,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    final keyboardIsVisible =
-        keyboardVisibilityController.isVisible && _showEdit;
+    final keyboardIsVisible = _isSoftKeyboardVisible && _showEdit;
 
     return WillPopScope(
       onWillPop: () async {
@@ -934,7 +996,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               child: Obx(() {
                 final chatKeyboardRequested =
                     gFFI.chatModel.softKeyboardRequested.value;
-                final kbVisible = keyboardVisibilityController.isVisible &&
+                final kbVisible = _isSoftKeyboardVisible &&
                     (_showEdit || chatKeyboardRequested);
                 return KeyHelpTools(
                   keyboardIsVisible: kbVisible,
@@ -1336,43 +1398,55 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
     String? tooltip,
     bool active = false,
     double minWidth = 38,
+    double height = 32,
+    double? hitHeight,
+    double iconSize = 16,
     required VoidCallback onTap,
   }) {
+    final pill = AnimatedContainer(
+      duration: HudTokens.fast,
+      height: height,
+      constraints: BoxConstraints(minWidth: minWidth),
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: active ? palette.accent : palette.hoverFill,
+        borderRadius: BorderRadius.circular(HudTokens.radiusSm),
+        border: Border.all(
+          color: active ? Colors.transparent : palette.border,
+        ),
+      ),
+      child: icon != null
+          ? Icon(
+              icon,
+              size: iconSize,
+              color: active ? Colors.white : palette.fg,
+            )
+          : Text(
+              label ?? '',
+              maxLines: 1,
+              style: TextStyle(
+                color: active ? Colors.white : palette.fg,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                fontFamily: HudTokens.monoFamily,
+              ),
+            ),
+    );
     final child = Material(
       type: MaterialType.transparency,
       child: InkWell(
         borderRadius: BorderRadius.circular(HudTokens.radiusSm),
         onTap: onTap,
-        child: AnimatedContainer(
-          duration: HudTokens.fast,
-          height: 32,
-          constraints: BoxConstraints(minWidth: minWidth),
-          padding: const EdgeInsets.symmetric(horizontal: 8),
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: active ? palette.accent : palette.hoverFill,
-            borderRadius: BorderRadius.circular(HudTokens.radiusSm),
-            border: Border.all(
-              color: active ? Colors.transparent : palette.border,
-            ),
-          ),
-          child: icon != null
-              ? Icon(
-                  icon,
-                  size: 16,
-                  color: active ? Colors.white : palette.fg,
-                )
-              : Text(
-                  label ?? '',
-                  maxLines: 1,
-                  style: TextStyle(
-                    color: active ? Colors.white : palette.fg,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    fontFamily: HudTokens.monoFamily,
-                  ),
+        child: hitHeight != null
+            ? ConstrainedBox(
+                constraints: BoxConstraints(
+                  minWidth: minWidth,
+                  minHeight: hitHeight,
                 ),
-        ),
+                child: Center(child: pill),
+              )
+            : pill,
       ),
     );
     if (tooltip != null && tooltip.isNotEmpty) {
@@ -1570,6 +1644,15 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
       ];
     }
 
+    final mediaQuery = MediaQuery.of(context);
+    final isLandscape = mediaQuery.orientation == Orientation.landscape;
+    final barPadding = computeKeyHelpBarPadding(
+      isLandscape: isLandscape,
+      viewPadding: mediaQuery.viewPadding,
+      viewInsets: mediaQuery.viewInsets,
+      systemGestureInsets: mediaQuery.systemGestureInsets,
+    );
+
     WidgetsBinding.instance.addPostFrameCallback((_) => _updateRect());
 
     return Theme(
@@ -1583,7 +1666,7 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
           level: HudSurfaceLevel.glassStrong,
           borderRadius: BorderRadius.zero,
           elevated: false,
-          padding: const EdgeInsets.symmetric(horizontal: 6),
+          padding: barPadding,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1609,7 +1692,7 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
                   ),
                 ),
               SizedBox(
-                height: 46,
+                height: 48,
                 child: Row(
                   children: [
                     Expanded(
@@ -1634,7 +1717,8 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
                     _keycap(
                       palette: palette,
                       label: 'Fn',
-                      minWidth: 34,
+                      minWidth: 36,
+                      hitHeight: 48,
                       active: _panel == _KeyHelpPanel.fn,
                       onTap: () => setState(() {
                         _panel = _panel == _KeyHelpPanel.fn
@@ -1647,7 +1731,8 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
                       palette: palette,
                       icon: Icons.more_horiz,
                       tooltip: translate('More'),
-                      minWidth: 34,
+                      minWidth: 36,
+                      hitHeight: 48,
                       active: _panel == _KeyHelpPanel.more,
                       onTap: () => setState(() {
                         _panel = _panel == _KeyHelpPanel.more
@@ -1656,12 +1741,15 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
                       }),
                     ),
                     if (widget.keyboardIsVisible || _pin) ...[
-                      const SizedBox(width: 5),
+                      const SizedBox(width: 6),
                       _keycap(
                         palette: palette,
                         icon: Icons.keyboard_hide_outlined,
                         tooltip: translate('Hide keyboard'),
-                        minWidth: 36,
+                        minWidth: isLandscape ? 52 : 44,
+                        height: 36,
+                        hitHeight: 48,
+                        iconSize: 18,
                         onTap: () {
                           if (widget.keyboardIsVisible) {
                             widget.onCloseKeyboard?.call();

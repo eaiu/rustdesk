@@ -12,6 +12,7 @@ import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/generated_bridge.dart';
 import 'package:flutter_hbb/mobile/pages/remote_page.dart'
     show
+        computeKeyHelpBarPadding,
         shouldMobileDisableAndroidSoftKeyboardOnHide,
         shouldMobileFocusHiddenSoftKeyboard;
 import 'package:flutter_hbb/models/chat_model.dart';
@@ -1166,6 +1167,14 @@ void main() {
       );
       expect(landscapeOpen, const Size(788, 120));
 
+      final landscapeFloating = computeMobileCanvasSize(
+        screenSize: const Size(860, 390),
+        padding: const EdgeInsets.only(top: 24, left: 36),
+        viewInsets: EdgeInsets.zero,
+        keyHelpRect: const Rect.fromLTWH(36, 322, 824, 68),
+      );
+      expect(landscapeFloating, const Size(824, 298));
+
       final portraitClosed = computeMobileCanvasSize(
         screenSize: const Size(390, 860),
         padding: const EdgeInsets.only(top: 36),
@@ -1173,6 +1182,37 @@ void main() {
         keyHelpRect: null,
       );
       expect(portraitClosed, const Size(390, 824));
+    });
+
+    test(
+        'computeKeyHelpBarPadding clears landscape right gesture zone and floating bottom bar',
+        () {
+      final landscapeFloating = computeKeyHelpBarPadding(
+        isLandscape: true,
+        viewPadding: const EdgeInsets.fromLTRB(36, 24, 0, 20),
+        viewInsets: EdgeInsets.zero,
+        systemGestureInsets: const EdgeInsets.fromLTRB(36, 24, 30, 20),
+      );
+      expect(landscapeFloating.left, 14.0);
+      expect(landscapeFloating.right, 30.0);
+      expect(landscapeFloating.bottom, 20.0);
+
+      final landscapeDocked = computeKeyHelpBarPadding(
+        isLandscape: true,
+        viewPadding: const EdgeInsets.fromLTRB(36, 24, 0, 20),
+        viewInsets: const EdgeInsets.only(bottom: 180),
+        systemGestureInsets: const EdgeInsets.fromLTRB(36, 24, 20, 20),
+      );
+      expect(landscapeDocked.right, 24.0);
+      expect(landscapeDocked.bottom, 0.0);
+
+      final portraitDocked = computeKeyHelpBarPadding(
+        isLandscape: false,
+        viewPadding: const EdgeInsets.fromLTRB(0, 36, 0, 24),
+        viewInsets: const EdgeInsets.only(bottom: 340),
+        systemGestureInsets: const EdgeInsets.fromLTRB(24, 36, 24, 24),
+      );
+      expect(portraitDocked, const EdgeInsets.fromLTRB(6.0, 0.0, 8.0, 0.0));
     });
   });
 }

@@ -20,6 +20,9 @@ import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import android.view.KeyEvent
+import android.view.View
+import android.view.WindowInsets
+import android.view.WindowInsetsAnimation
 import android.view.WindowManager
 import android.media.MediaCodecInfo
 import android.media.MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
@@ -38,6 +41,7 @@ import com.hjq.permissions.XXPermissions
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.android.FlutterView
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import kotlin.concurrent.thread
 import java.io.File
@@ -54,8 +58,12 @@ class MainActivity : FlutterActivity() {
     }
 
     private val channelTag = "mChannel"
+    private val imeVisibilityChannelTag = "org.rustdesk.rustdesk/ime_visibility"
     private val logTag = "mMainActivity"
     private var mainService: MainService? = null
+    private var imeVisibilitySink: EventChannel.EventSink? = null
+    private var imeVisibilityListenerView: View? = null
+    private var lastImeVisible: Boolean? = null
     private sealed class PendingPicker {
         data class ImportFiles(val result: MethodChannel.Result) : PendingPicker()
         data class ExportFile(val source: File, val result: MethodChannel.Result) : PendingPicker()
@@ -91,6 +99,20 @@ class MainActivity : FlutterActivity() {
             channelTag
         )
         initFlutterChannel(flutterMethodChannel!!)
+        EventChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            imeVisibilityChannelTag
+        ).setStreamHandler(object : EventChannel.StreamHandler {
+            override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                if (events != null) {
+                    attachImeVisibilityListener(events)
+                }
+            }
+
+            override fun onCancel(arguments: Any?) {
+                detachImeVisibilityListener()
+            }
+        })
         thread {
             try {
                 setCodecInfo()
@@ -253,7 +275,62 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun attachImeVisibilityListener(sink: EventChannel.EventSink) {
+        detachImeVisibilityListener()
+        imeVisibilitySink = sink
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return
+        }
+        val contentView = findViewById<View>(android.R.id.content) ?: return
+        imeVisibilityListenerView = contentView
+        val initial = contentView.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) ?: false
+        lastImeVisible = initial
+        sink.success(initial)
+
+        contentView.setOnApplyWindowInsetsListener { view, insets ->
+            val visible = insets.isVisible(WindowInsets.Type.ime())
+            if (lastImeVisible != visible) {
+                lastImeVisible = visible
+                imeVisibilitySink?.success(visible)
+            }
+            view.onApplyWindowInsets(insets)
+        }
+        contentView.setWindowInsetsAnimationCallback(
+            object : WindowInsetsAnimation.Callback(DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
+                override fun onProgress(
+                    insets: WindowInsets,
+                    runningAnimations: MutableList<WindowInsetsAnimation>
+                ): WindowInsets = insets
+
+                override fun onEnd(animation: WindowInsetsAnimation) {
+                    if ((animation.typeMask and WindowInsets.Type.ime()) != 0) {
+                        val visible =
+                            contentView.rootWindowInsets?.isVisible(WindowInsets.Type.ime())
+                                ?: return
+                        if (lastImeVisible != visible) {
+                            lastImeVisible = visible
+                            imeVisibilitySink?.success(visible)
+                        }
+                    }
+                }
+            }
+        )
+        contentView.requestApplyInsets()
+    }
+
+    private fun detachImeVisibilityListener() {
+        imeVisibilitySink = null
+        lastImeVisible = null
+        val view = imeVisibilityListenerView
+        imeVisibilityListenerView = null
+        if (view != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            view.setOnApplyWindowInsetsListener(null)
+            view.setWindowInsetsAnimationCallback(null)
+        }
+    }
+
     override fun onDestroy() {
+        detachImeVisibilityListener()
         documentPicker.close()
         Log.e(logTag, "onDestroy")
         // The process can outlive the UI whenever something keeps it alive:

@@ -2274,7 +2274,7 @@ Size computeMobileCanvasSize({
     h -= dockedAtTop ? keyHelpRect.bottom : keyHelpRect.height;
   }
   final isPortrait = screenSize.height > screenSize.width;
-  if (isPortrait || (viewInsets.bottom > 0 && !dockedAtTop)) {
+  if (isPortrait || ((viewInsets.bottom > 0 || keyHelpRect != null) && !dockedAtTop)) {
     h -= padding.top;
   }
   return Size(w < 0 ? 0 : w, h < 0 ? 0 : h);
