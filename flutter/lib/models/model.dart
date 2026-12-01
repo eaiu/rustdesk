@@ -2247,6 +2247,39 @@ class EdgeScrollFallbackState {
   }
 }
 
+bool isMobileKeyHelpAtTop(Rect rect, double topPadding) =>
+    rect.top <= topPadding + 8.0;
+
+double computeMobileCanvasAdjustY({
+  required Rect? keyHelpRect,
+  required double topPadding,
+}) {
+  if (keyHelpRect == null || !isMobileKeyHelpAtTop(keyHelpRect, topPadding)) {
+    return 0.0;
+  }
+  return max(keyHelpRect.bottom - topPadding, 0.0);
+}
+
+Size computeMobileCanvasSize({
+  required Size screenSize,
+  required EdgeInsets padding,
+  required EdgeInsets viewInsets,
+  required Rect? keyHelpRect,
+}) {
+  double w = screenSize.width - padding.left - padding.right;
+  double h = screenSize.height - viewInsets.bottom;
+  final dockedAtTop =
+      keyHelpRect != null && isMobileKeyHelpAtTop(keyHelpRect, padding.top);
+  if (keyHelpRect != null) {
+    h -= dockedAtTop ? keyHelpRect.bottom : keyHelpRect.height;
+  }
+  final isPortrait = screenSize.height > screenSize.width;
+  if (isPortrait || (viewInsets.bottom > 0 && !dockedAtTop)) {
+    h -= padding.top;
+  }
+  return Size(w < 0 ? 0 : w, h < 0 ? 0 : h);
+}
+
 class CanvasModel with ChangeNotifier {
   // image offset of canvas
   double _x = 0;
@@ -2354,41 +2387,22 @@ class CanvasModel with ChangeNotifier {
     double w = size.width - leftToEdge - rightToEdge;
     double h = size.height - topToEdge - bottomToEdge;
     if (isMobile) {
-      // Account for horizontal safe area insets on both orientations.
-      w = w - mediaData.padding.left - mediaData.padding.right;
-      // Vertically, subtract the bottom keyboard inset (viewInsets.bottom) and any
-      // bottom overlay (e.g. key-help tools) so the canvas is not covered.
-      h = h -
-          mediaData.viewInsets.bottom -
-          (parent.target?.cursorModel.keyHelpToolsRectToAdjustCanvas?.bottom ??
-              0);
-      // Orientation-specific handling:
-      //  - Portrait: additionally subtract top padding (e.g. status bar / notch)
-      //  - Landscape: does not subtract mediaData.padding.top/bottom (home indicator auto-hides)
-      final isPortrait = size.height > size.width;
-      if (isPortrait) {
-        // In portrait mode, subtract the top safe-area padding (e.g. status bar / notch)
-        // so the remote image is not truncated, while keeping the bottom inset to avoid
-        // introducing unnecessary blank space around the canvas.
-        //
-        // iOS -> Android, portrait, adjust mode:
-        // h = h (no padding subtracted): top and bottom are truncated
-        //   https://github.com/user-attachments/assets/30ed4559-c27e-432b-847f-8fec23c9f998
-        // h = h - top - bottom: extra blank spaces appear
-        //   https://github.com/user-attachments/assets/12a98817-3b4e-43aa-be0f-4b03cf364b7e
-        // h = h - top (current): works fine
-        //   https://github.com/user-attachments/assets/95f047f2-7f47-4a36-8113-5023989a0c81
-        h = h - mediaData.padding.top;
-      }
+      return computeMobileCanvasSize(
+        screenSize: Size(w, h),
+        padding: mediaData.padding,
+        viewInsets: mediaData.viewInsets,
+        keyHelpRect: parent.target?.cursorModel.keyHelpToolsRectToAdjustCanvas,
+      );
     }
     return Size(w < 0 ? 0 : w, h < 0 ? 0 : h);
   }
 
   // mobile only
   double getAdjustY() {
-    final bottom =
-        parent.target?.cursorModel.keyHelpToolsRectToAdjustCanvas?.bottom ?? 0;
-    return max(bottom - MediaQueryData.fromView(ui.window).padding.top, 0);
+    return computeMobileCanvasAdjustY(
+      keyHelpRect: parent.target?.cursorModel.keyHelpToolsRectToAdjustCanvas,
+      topPadding: MediaQueryData.fromView(ui.window).padding.top,
+    );
   }
 
   updateSize() => _size = getSize();
@@ -2810,10 +2824,15 @@ class CanvasModel with ChangeNotifier {
     _timerMobileFocusCanvasCursor?.cancel();
     _timerMobileFocusCanvasCursor =
         Timer(Duration(milliseconds: 100), () async {
-      updateSize();
-      _resetCanvasOffset(getDisplayWidth(), getDisplayHeight());
-      notifyListeners();
+      syncMobileSoftKeyboardViewport();
     });
+  }
+
+  void syncMobileSoftKeyboardViewport() {
+    _timerMobileFocusCanvasCursor?.cancel();
+    updateSize();
+    _resetCanvasOffset(getDisplayWidth(), getDisplayHeight());
+    notifyListeners();
   }
 
   void saveMobileOffsetBeforeSoftKeyboard() {
@@ -3287,13 +3306,20 @@ class CursorModel with ChangeNotifier {
       }
     }
 
-    // For help tools rectangle, only block touch event when in touch mode.
-    if (!(parent.target?.ffiModel.touchMode ?? false)) {
-      return false;
-    }
-    if (_keyHelpToolsRect != null &&
-        isPointInRect(offset, _keyHelpToolsRect!)) {
-      return true;
+    final rect = _keyHelpToolsRect;
+    if (rect != null) {
+      final mediaData = MediaQueryData.fromView(ui.window);
+      final dockedAtTop = isMobileKeyHelpAtTop(rect, mediaData.padding.top);
+      if (!dockedAtTop || (parent.target?.ffiModel.touchMode ?? false)) {
+        if (isPointInRect(offset, rect)) {
+          return true;
+        }
+        final globalOffset =
+            Offset(x + mediaData.padding.left, y + mediaData.padding.top);
+        if (isPointInRect(globalOffset, rect)) {
+          return true;
+        }
+      }
     }
     return false;
   }

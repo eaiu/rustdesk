@@ -25,7 +25,10 @@ import 'package:flutter_hbb/models/model.dart'
         FfiModel,
         QualityMonitorModel,
         RecordingModel,
-        Resolution;
+        Resolution,
+        computeMobileCanvasAdjustY,
+        computeMobileCanvasSize,
+        isMobileKeyHelpAtTop;
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:uuid/uuid.dart';
 
@@ -1123,6 +1126,53 @@ void main() {
       await tester.tap(find.text('Rotate screen'));
       await tester.pump();
       expect(rotated, isTrue);
+    });
+
+    test(
+        'bottom-docked KeyHelpTools keeps adjustY at 0 and preserves upper canvas height above soft keyboard',
+        () {
+      const bottomKeyHelp = Rect.fromLTWH(0, 474, 390, 46);
+      expect(isMobileKeyHelpAtTop(bottomKeyHelp, 36), isFalse);
+      expect(
+        computeMobileCanvasAdjustY(
+          keyHelpRect: bottomKeyHelp,
+          topPadding: 36,
+        ),
+        0.0,
+      );
+
+      final portraitOpen = computeMobileCanvasSize(
+        screenSize: const Size(390, 860),
+        padding: const EdgeInsets.only(top: 36),
+        viewInsets: const EdgeInsets.only(bottom: 340),
+        keyHelpRect: bottomKeyHelp,
+      );
+      expect(portraitOpen, const Size(390, 438));
+
+      const expandedKeyHelp = Rect.fromLTWH(0, 432, 390, 88);
+      final portraitExpanded = computeMobileCanvasSize(
+        screenSize: const Size(390, 860),
+        padding: const EdgeInsets.only(top: 36),
+        viewInsets: const EdgeInsets.only(bottom: 340),
+        keyHelpRect: expandedKeyHelp,
+      );
+      expect(portraitExpanded, const Size(390, 396));
+
+      final landscapeOpen = computeMobileCanvasSize(
+        screenSize: const Size(860, 390),
+        padding: const EdgeInsets.only(top: 24, left: 36, right: 36),
+        viewInsets: const EdgeInsets.only(bottom: 200),
+        keyHelpRect: const Rect.fromLTWH(36, 144, 788, 46),
+      );
+      expect(landscapeOpen, const Size(788, 120));
+
+      final portraitClosed = computeMobileCanvasSize(
+        screenSize: const Size(390, 860),
+        padding: const EdgeInsets.only(top: 36),
+        viewInsets: EdgeInsets.zero,
+        keyHelpRect: null,
+      );
+      expect(portraitClosed, const Size(390, 824));
     });
   });
 }

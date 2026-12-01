@@ -132,6 +132,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   var _showEdit = false; // use soft keyboard
   bool _openingSoftKeyboard = false;
   bool _hudAllowsSoftKeyboard = false;
+  double _lastBottomInset = 0.0;
+  bool _metricsSyncScheduled = false;
 
   Worker? _waylandKeyboardGateWorker;
   Worker? _dialogWorker;
@@ -296,6 +298,28 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     // The inner logic of `on_voice_call_closed` will check if the voice call is active.
     // Only one client is considered here for now.
     gFFI.chatModel.onVoiceCallClosed("End connection");
+  }
+
+  @override
+  void didChangeMetrics() {
+    super.didChangeMetrics();
+    if (!mounted || isWebDesktop || _metricsSyncScheduled) return;
+    _metricsSyncScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _metricsSyncScheduled = false;
+      if (!mounted) return;
+      final views = WidgetsBinding.instance.platformDispatcher.views;
+      if (views.isEmpty) return;
+      final bottomInset = MediaQueryData.fromView(views.first).viewInsets.bottom;
+      if ((bottomInset - _lastBottomInset).abs() < 0.5) return;
+      _lastBottomInset = bottomInset;
+      if (gFFI.cursorModel.lastKeyboardIsVisible &&
+          !gFFI.canvasModel.isMobileCanvasChanged) {
+        gFFI.canvasModel.syncMobileSoftKeyboardViewport();
+      } else {
+        gFFI.canvasModel.updateSize();
+      }
+    });
   }
 
   @override
@@ -1261,8 +1285,36 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
   _KeyHelpPanel _panel = _KeyHelpPanel.none;
   bool _pin = false;
   final _key = GlobalKey();
+  Rect? _lastReportedRect;
+  bool? _lastReportedKeyboardVisible;
 
   InputModel get inputModel => gFFI.inputModel;
+
+  @override
+  void dispose() {
+    if (_lastReportedRect != null || _lastReportedKeyboardVisible == true) {
+      gFFI.cursorModel.keyHelpToolsVisibilityChanged(null, false);
+    }
+    super.dispose();
+  }
+
+  void _reportVisibility(Rect? rect, bool keyboardVisible) {
+    if (_lastReportedRect == rect &&
+        _lastReportedKeyboardVisible == keyboardVisible) {
+      return;
+    }
+    final prevHeight = _lastReportedRect?.height;
+    _lastReportedRect = rect;
+    _lastReportedKeyboardVisible = keyboardVisible;
+    gFFI.cursorModel.keyHelpToolsVisibilityChanged(rect, keyboardVisible);
+    if (rect != null &&
+        prevHeight != null &&
+        (rect.height - prevHeight).abs() >= 0.5 &&
+        keyboardVisible &&
+        !gFFI.canvasModel.isMobileCanvasChanged) {
+      gFFI.canvasModel.syncMobileSoftKeyboardViewport();
+    }
+  }
 
   void _updateRect() {
     if (!mounted) return;
@@ -1270,7 +1322,7 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
     if (renderObject is RenderBox && renderObject.hasSize) {
       final size = renderObject.size;
       final pos = renderObject.localToGlobal(Offset.zero);
-      gFFI.cursorModel.keyHelpToolsVisibilityChanged(
+      _reportVisibility(
         Rect.fromLTWH(pos.dx, pos.dy, size.width, size.height),
         widget.keyboardIsVisible,
       );
@@ -1338,13 +1390,15 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
         (inputModel.shift && !keyboard.isShiftPressed) ||
         (inputModel.command && !keyboard.isMetaPressed);
     if (widget.showGestureHelp && !widget.keyboardIsVisible) {
-      gFFI.cursorModel
-          .keyHelpToolsVisibilityChanged(null, widget.keyboardIsVisible);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _reportVisibility(null, widget.keyboardIsVisible);
+      });
       return const Offstage();
     }
     if (!_pin && !hasTouchModifier && !widget.requestShow) {
-      gFFI.cursorModel
-          .keyHelpToolsVisibilityChanged(null, widget.keyboardIsVisible);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _reportVisibility(null, widget.keyboardIsVisible);
+      });
       return const Offstage();
     }
 
@@ -1520,9 +1574,12 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
 
     return Theme(
       data: ThemeData.dark(),
-      child: Container(
-        key: _key,
-        child: HudGlassSurface(
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () {},
+        child: Container(
+          key: _key,
+          child: HudGlassSurface(
           level: HudSurfaceLevel.glassStrong,
           borderRadius: BorderRadius.zero,
           elevated: false,
@@ -1624,6 +1681,7 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
           ),
         ),
       ),
+    ),
     );
   }
 }
