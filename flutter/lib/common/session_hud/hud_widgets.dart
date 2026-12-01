@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -19,131 +18,119 @@ import '../widgets/custom_scale_base.dart';
 import '../widgets/keyboard_shortcuts/display.dart';
 import 'capability_store.dart';
 import 'command_registry.dart';
+import 'hud_feedback.dart';
+import 'hud_tokens.dart';
+import 'hud_visuals.dart';
 
-/// Visual styling tokens shared across Desktop & Mobile HUD Control Surfaces.
-/// Strictly uses Material vector icons — no emoji glyphs anywhere.
-class HudSurfacePalette {
-  final Color barBg;
-  final Color popoverBg;
-  final Color border;
-  final Color subtleFill;
-  final Color fg;
-  final Color mutedFg;
-  final Color accent;
-  final Color dangerBg;
-  final Color dangerBorder;
-  final Color dangerFg;
-  final Color warningFg;
-  final Color warningBg;
-  final Color successFg;
-  final Color successBg;
-  final Color privacyFg;
-  final Color privacyBg;
+export 'hud_feedback.dart';
+export 'hud_command_palette.dart';
+export 'hud_tokens.dart';
+export 'hud_visuals.dart';
 
-  const HudSurfacePalette({
-    required this.barBg,
-    required this.popoverBg,
-    required this.border,
-    required this.subtleFill,
-    required this.fg,
-    required this.mutedFg,
-    required this.accent,
-    required this.dangerBg,
-    required this.dangerBorder,
-    required this.dangerFg,
-    required this.warningFg,
-    required this.warningBg,
-    required this.successFg,
-    required this.successBg,
-    required this.privacyFg,
-    required this.privacyBg,
-  });
+/// Exits [badge] through [run] and, when the mode is reversible, offers a
+/// 5-second Undo toast that re-runs the same toggle command.
+Future<void> exitHudBadgeWithUndo(
+  BuildContext context,
+  ActiveStatusBadgeDescriptor badge, {
+  required Future<void> Function(String commandId) run,
+}) async {
+  await run(badge.exitCommandId);
+  if (!context.mounted) return;
+  showHudUndoToast(
+    context,
+    message: translate(badge.exitLabelKey),
+    icon: badge.icon,
+    onUndo: badge.reversible ? () => run(badge.exitCommandId) : null,
+  );
+}
 
-  static HudSurfacePalette of(BuildContext context) {
-    final theme = Theme.of(context);
-    final dark = theme.brightness == Brightness.dark;
-    final primary = theme.colorScheme.primary;
-    if (dark) {
-      return HudSurfacePalette(
-        barBg: const Color(0xE8161B24),
-        popoverBg: const Color(0xF51A202C),
-        border: Colors.white.withOpacity(0.14),
-        subtleFill: Colors.white.withOpacity(0.06),
-        fg: const Color(0xFFF1F5F9),
-        mutedFg: const Color(0xFF94A3B8),
-        accent: primary,
-        dangerBg: const Color(0x38EF4444),
-        dangerBorder: const Color(0x70F87171),
-        dangerFg: const Color(0xFFFCA5A5),
-        warningFg: const Color(0xFFFCD34D),
-        warningBg: const Color(0x33F59E0B),
-        successFg: const Color(0xFF6EE7B7),
-        successBg: const Color(0x3310B981),
-        privacyFg: const Color(0xFFC4B5FD),
-        privacyBg: const Color(0x3D8B5CF6),
-      );
-    }
-    return HudSurfacePalette(
-      barBg: const Color(0xF2FFFFFF),
-      popoverBg: const Color(0xFCFFFFFF),
-      border: Colors.black.withOpacity(0.12),
-      subtleFill: Colors.black.withOpacity(0.045),
-      fg: const Color(0xFF0F172A),
-      mutedFg: const Color(0xFF475569),
-      accent: primary,
-      dangerBg: const Color(0x18DC2626),
-      dangerBorder: const Color(0x55DC2626),
-      dangerFg: const Color(0xFFB91C1C),
-      warningFg: const Color(0xFFB45309),
-      warningBg: const Color(0x22D97706),
-      successFg: const Color(0xFF047857),
-      successBg: const Color(0x22059669),
-      privacyFg: const Color(0xFF6D28D9),
-      privacyBg: const Color(0x227C3AED),
+/// Compact animated on/off switch drawn with HUD tokens, identical across
+/// Flutter versions (no Material Switch theming differences).
+class HudSwitch extends StatelessWidget {
+  final bool value;
+  final ValueChanged<bool>? onChanged;
+
+  const HudSwitch({Key? key, required this.value, this.onChanged})
+      : super(key: key);
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = HudSurfacePalette.of(context);
+    final enabled = onChanged != null;
+    final track = AnimatedContainer(
+      duration: HudTokens.med,
+      curve: HudTokens.easeOut,
+      width: 34,
+      height: 20,
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(
+        color: value ? palette.accent : palette.track,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: AnimatedAlign(
+        duration: HudTokens.slow,
+        curve: HudTokens.spring,
+        alignment: value ? Alignment.centerRight : Alignment.centerLeft,
+        child: Container(
+          width: 16,
+          height: 16,
+          decoration: const BoxDecoration(
+            color: Colors.white,
+            shape: BoxShape.circle,
+            boxShadow: [
+              BoxShadow(
+                color: Color(0x4D000000),
+                blurRadius: 3,
+                offset: Offset(0, 1),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
-  }
-
-  (Color bg, Color fg, Color border) toneColors(ActiveBadgeTone tone) {
-    switch (tone) {
-      case ActiveBadgeTone.danger:
-        return (dangerBg, dangerFg, dangerBorder);
-      case ActiveBadgeTone.warning:
-        return (warningBg, warningFg, warningFg.withOpacity(0.45));
-      case ActiveBadgeTone.success:
-        return (successBg, successFg, successFg.withOpacity(0.45));
-      case ActiveBadgeTone.privacy:
-        return (privacyBg, privacyFg, privacyFg.withOpacity(0.45));
-      case ActiveBadgeTone.accent:
-        return (
-          accent.withOpacity(0.18),
-          accent,
-          accent.withOpacity(0.45),
-        );
-      case ActiveBadgeTone.neutral:
-        return (subtleFill, fg, border);
-    }
+    return Semantics(
+      toggled: value,
+      enabled: enabled,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: enabled ? () => onChanged!(!value) : null,
+        child: Opacity(opacity: enabled ? 1 : 0.42, child: track),
+      ),
+    );
   }
 }
 
-/// Always-visible active mode status pills (Visibility of System Status).
+/// Tier 1 always-visible active mode badges (Visibility of System Status).
 ///
-/// Rendered identically in expanded bars and collapsed edge pills so mode
-/// errors (View-Only, Mute, Privacy Black Screen, Block Input, Recording, etc.)
-/// remain impossible even when the HUD is collapsed.
+/// Each badge has two hit areas: the body opens the owning domain popover
+/// ([onTapBadgeBody]) and the trailing close area exits the mode
+/// ([onExitBadge]). Legacy callers that only pass [onTapBadge] keep the old
+/// one-click exit on both areas. Recording / call badges show a live `mm:ss`.
 class HudActiveBadgesStrip extends StatelessWidget {
   final List<ActiveStatusBadgeDescriptor> badges;
-  final ValueChanged<ActiveStatusBadgeDescriptor> onTapBadge;
+  final ValueChanged<ActiveStatusBadgeDescriptor>? onTapBadge;
+  final ValueChanged<ActiveStatusBadgeDescriptor>? onTapBadgeBody;
+  final ValueChanged<ActiveStatusBadgeDescriptor>? onExitBadge;
   final VoidCallback? onTapOverflowCount;
+
+  /// Hides labels (icon + timer + close remain).
   final bool compact;
+
+  /// Round icon-only dots for the collapsed pill; hovering reveals the close
+  /// glyph and a tap exits the mode.
+  final bool iconOnly;
   final bool vertical;
   final int maxVisible;
 
   const HudActiveBadgesStrip({
     Key? key,
     required this.badges,
-    required this.onTapBadge,
+    this.onTapBadge,
+    this.onTapBadgeBody,
+    this.onExitBadge,
     this.onTapOverflowCount,
     this.compact = false,
+    this.iconOnly = false,
     this.vertical = false,
     this.maxVisible = 3,
   }) : super(key: key);
@@ -156,32 +143,47 @@ class HudActiveBadgesStrip extends StatelessWidget {
     final overflowCount = badges.length - shown.length;
 
     final children = <Widget>[
-      for (final badge in shown) _buildPill(context, palette, badge),
+      for (final badge in shown)
+        _HudBadgeChip(
+          badge: badge,
+          compact: compact,
+          iconOnly: iconOnly,
+          vertical: vertical,
+          onBody: onTapBadgeBody ?? onTapBadge,
+          onExit: badge.clickThroughOnly
+              ? onExitBadge
+              : (onExitBadge ?? onTapBadge),
+        ),
       if (overflowCount > 0)
         Tooltip(
           message: badges
               .skip(maxVisible)
               .map((b) => translate(b.labelKey))
               .join(', '),
-          child: InkWell(
-            borderRadius: BorderRadius.circular(999),
-            onTap: onTapOverflowCount,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-              decoration: BoxDecoration(
-                color: palette.warningBg,
-                borderRadius: BorderRadius.circular(999),
-                border: Border.all(
-                  color: palette.warningFg.withOpacity(0.45),
-                  width: 1,
+          child: Material(
+            type: MaterialType.transparency,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(999),
+              onTap: onTapOverflowCount,
+              child: Container(
+                constraints: BoxConstraints(
+                  minWidth: iconOnly ? 28 : 30,
+                  minHeight: iconOnly ? 28 : 30,
                 ),
-              ),
-              child: Text(
-                '+$overflowCount',
-                style: TextStyle(
-                  color: palette.warningFg,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
+                alignment: Alignment.center,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                decoration: BoxDecoration(
+                  color: palette.subtleFill,
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: palette.border),
+                ),
+                child: Text(
+                  '+$overflowCount',
+                  style: TextStyle(
+                    color: palette.fg,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
               ),
             ),
@@ -189,102 +191,194 @@ class HudActiveBadgesStrip extends StatelessWidget {
         ),
     ];
 
-    if (vertical) {
-      return Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          for (var i = 0; i < children.length; i++) ...[
-            if (i > 0) const SizedBox(height: 4),
-            children[i],
-          ],
-        ],
-      );
-    }
-
-    return Row(
+    return Flex(
+      direction: vertical ? Axis.vertical : Axis.horizontal,
       mainAxisSize: MainAxisSize.min,
       children: [
         for (var i = 0; i < children.length; i++) ...[
-          if (i > 0) const SizedBox(width: 4),
+          if (i > 0) SizedBox(width: vertical ? 0 : 4, height: vertical ? 4 : 0),
           children[i],
         ],
       ],
     );
   }
+}
 
-  Widget _buildPill(
-    BuildContext context,
-    HudSurfacePalette palette,
-    ActiveStatusBadgeDescriptor badge,
-  ) {
-    final (bg, fg, border) = palette.toneColors(badge.tone);
+class _HudBadgeChip extends StatefulWidget {
+  final ActiveStatusBadgeDescriptor badge;
+  final bool compact;
+  final bool iconOnly;
+  final bool vertical;
+  final ValueChanged<ActiveStatusBadgeDescriptor>? onBody;
+  final ValueChanged<ActiveStatusBadgeDescriptor>? onExit;
+
+  const _HudBadgeChip({
+    required this.badge,
+    required this.compact,
+    required this.iconOnly,
+    required this.vertical,
+    required this.onBody,
+    required this.onExit,
+  });
+
+  @override
+  State<_HudBadgeChip> createState() => _HudBadgeChipState();
+}
+
+class _HudBadgeChipState extends State<_HudBadgeChip> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = HudSurfacePalette.of(context);
+    final badge = widget.badge;
+    final (bg, fg, _) = palette.toneColors(badge.tone);
     final label = translate(badge.labelKey);
+    final startedAt = badge.startedAt;
+    final timerStyle = TextStyle(
+      color: fg,
+      fontSize: 11.5,
+      fontWeight: FontWeight.w500,
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
+    Widget icon = Icon(badge.icon, size: 14, color: fg);
+    if (badge.pulse) icon = HudBreathing(child: icon);
+    final timer = startedAt != null
+        ? HudElapsedText(startedAt: startedAt, style: timerStyle)
+        : null;
+    final exitTip = translate(badge.exitLabelKey);
 
-    final pill = Container(
-      constraints: BoxConstraints(maxWidth: compact ? 36 : 132),
-      padding: EdgeInsets.symmetric(
-        horizontal: compact ? 6 : 8,
-        vertical: 3,
-      ),
-      decoration: BoxDecoration(
-        color: bg,
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: border, width: 1),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(badge.icon, size: 13, color: fg),
-          if (!compact) ...[
-            const SizedBox(width: 4),
-            Flexible(
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: fg,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                  height: 1.15,
-                ),
+    if (widget.iconOnly) {
+      final showClose = _hover && widget.onExit != null;
+      final wide = timer != null && !widget.vertical;
+      return Tooltip(
+        message: widget.onExit != null ? '$label · $exitTip' : label,
+        child: MouseRegion(
+          onEnter: (_) => setState(() => _hover = true),
+          onExit: (_) => setState(() => _hover = false),
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: widget.onExit == null ? null : () => widget.onExit!(badge),
+            child: AnimatedContainer(
+              duration: HudTokens.fast,
+              height: 28,
+              constraints: const BoxConstraints(minWidth: 28),
+              padding: EdgeInsets.symmetric(horizontal: wide ? 8 : 0),
+              decoration: BoxDecoration(
+                color: bg,
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  showClose ? Icon(Icons.close, size: 13, color: fg) : icon,
+                  if (wide) ...[const SizedBox(width: 5), timer],
+                ],
               ),
             ),
-            if (!badge.clickThroughOnly) ...[
-              const SizedBox(width: 3),
-              Icon(Icons.close, size: 11, color: fg.withOpacity(0.8)),
+          ),
+        ),
+      );
+    }
+
+    final showLabel = !widget.compact && !widget.vertical;
+    final body = Material(
+      type: MaterialType.transparency,
+      child: InkWell(
+        onTap: widget.onBody == null ? null : () => widget.onBody!(badge),
+        child: Padding(
+          padding: widget.vertical
+              ? const EdgeInsets.fromLTRB(0, 7, 0, 3)
+              : EdgeInsets.only(left: 9, right: widget.onExit != null ? 3 : 9),
+          child: Flex(
+            direction: widget.vertical ? Axis.vertical : Axis.horizontal,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              icon,
+              if (showLabel) ...[
+                const SizedBox(width: 6),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 140),
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: fg,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      height: 1.15,
+                    ),
+                  ),
+                ),
+              ],
+              if (timer != null && !widget.vertical) ...[
+                const SizedBox(width: 6),
+                timer,
+              ],
             ],
-          ],
-        ],
+          ),
+        ),
       ),
     );
 
-    if (badge.clickThroughOnly) {
-      return Tooltip(message: label, child: pill);
-    }
+    final close = widget.onExit == null
+        ? null
+        : Tooltip(
+            message: exitTip,
+            child: Material(
+              type: MaterialType.transparency,
+              child: InkWell(
+                onTap: () => widget.onExit!(badge),
+                hoverColor: fg.withOpacity(0.22),
+                child: SizedBox(
+                  width: widget.vertical ? 34 : 24,
+                  height: widget.vertical ? 20 : 28,
+                  child: Icon(Icons.close, size: 12, color: fg.withOpacity(0.8)),
+                ),
+              ),
+            ),
+          );
 
     return Tooltip(
       message: label,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(999),
-        onTap: () => onTapBadge(badge),
-        child: pill,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(9),
+        child: Container(
+          width: widget.vertical ? 34 : null,
+          height: widget.vertical ? null : (widget.compact ? 28 : 30),
+          color: bg,
+          child: Flex(
+            direction: widget.vertical ? Axis.vertical : Axis.horizontal,
+            mainAxisSize: MainAxisSize.min,
+            children: [body, if (close != null) close],
+          ),
+        ),
       ),
     );
   }
 }
 
-/// Non-interactive passive escape pill displayed during Relative Mouse capture
-/// so the user always sees the active mode and exit hint without blocking the
-/// captured pointer.
-class HudRelativeMouseEscapePill extends StatelessWidget {
+/// Click-through escape hint shown while Relative Mouse capture is active.
+///
+/// Starts with the full hint (mode name plus OS-specific release and app
+/// switch keys), collapses to icon plus keycaps after 3.5 seconds, and
+/// expands again on hover without ever intercepting pointer clicks.
+class HudRelativeMouseEscapePill extends StatefulWidget {
   final String? shortcutHint;
   final bool? isMacOSOverride;
+  final bool autoCompact;
+  final Alignment alignment;
+  final EdgeInsets margin;
 
   const HudRelativeMouseEscapePill({
     Key? key,
     this.shortcutHint,
     this.isMacOSOverride,
+    this.autoCompact = true,
+    this.alignment = Alignment.topCenter,
+    this.margin = const EdgeInsets.only(top: 10),
   }) : super(key: key);
 
   static String formatExitHint({
@@ -308,47 +402,112 @@ class HudRelativeMouseEscapePill extends StatelessWidget {
     return parts.join(' / ');
   }
 
+  static List<String> releaseKeys(bool mac) =>
+      mac ? const ['\u2318', 'G'] : const ['Ctrl', 'Alt'];
+
+  static List<String> switchAppKeys(bool mac) =>
+      mac ? const ['\u2318', 'Tab'] : const ['Alt', 'Tab'];
+
+  @override
+  State<HudRelativeMouseEscapePill> createState() =>
+      _HudRelativeMouseEscapePillState();
+}
+
+class _HudRelativeMouseEscapePillState
+    extends State<HudRelativeMouseEscapePill> {
+  Timer? _compactTimer;
+  bool _compact = false;
+  bool _hover = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.autoCompact) {
+      _compactTimer = Timer(HudTokens.escapeCompactDelay, () {
+        if (mounted) setState(() => _compact = true);
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _compactTimer?.cancel();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = HudSurfacePalette.of(context);
-    final hint = formatExitHint(
-      shortcutHint: shortcutHint,
-      isMac: isMacOSOverride,
+    final mac = widget.isMacOSOverride ?? isMacOS;
+    final hint = HudRelativeMouseEscapePill.formatExitHint(
+      shortcutHint: widget.shortcutHint,
+      isMac: mac,
     );
-    return IgnorePointer(
-      child: SafeArea(
-        child: Align(
-          alignment: Alignment.topCenter,
-          child: Padding(
-            padding: const EdgeInsets.only(top: 10),
-            child: Material(
-              color: Colors.transparent,
-              child: Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                decoration: BoxDecoration(
-                  color: palette.barBg,
-                  borderRadius: BorderRadius.circular(999),
-                  border: Border.all(
-                    color: palette.accent.withOpacity(0.55),
-                    width: 1,
-                  ),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.gamepad_outlined,
-                        size: 14, color: palette.accent),
-                    const SizedBox(width: 6),
-                    Text(
-                      '${translate('Relative mouse mode')} · $hint',
-                      style: TextStyle(
-                        color: palette.fg,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w500,
-                      ),
+    final compact = _compact && !_hover;
+    final keys = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        HudKeycapRow(HudRelativeMouseEscapePill.releaseKeys(mac), dense: true),
+        Container(
+          width: 1,
+          height: 14,
+          margin: const EdgeInsets.symmetric(horizontal: 8),
+          color: palette.border,
+        ),
+        HudKeycapRow(HudRelativeMouseEscapePill.switchAppKeys(mac), dense: true),
+      ],
+    );
+    final content = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(Icons.gamepad_outlined, size: 15, color: palette.accent),
+        const SizedBox(width: 8),
+        if (compact)
+          keys
+        else
+          Flexible(
+            child: Text(
+              '${translate('Relative mouse mode')} · $hint',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: palette.fg,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+      ],
+    );
+    return SafeArea(
+      child: Align(
+        alignment: widget.alignment,
+        child: Padding(
+          padding: widget.margin,
+          child: MouseRegion(
+            opaque: false,
+            hitTestBehavior: HitTestBehavior.translucent,
+            onEnter: (_) => setState(() => _hover = true),
+            onExit: (_) => setState(() => _hover = false),
+            child: IgnorePointer(
+              child: Material(
+                type: MaterialType.transparency,
+                child: AnimatedOpacity(
+                  duration: HudTokens.slow,
+                  opacity: compact ? 0.82 : 1,
+                  child: HudGlassSurface(
+                    level: HudSurfaceLevel.glassStrong,
+                    borderRadius: BorderRadius.circular(HudTokens.radiusLg - 2),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 9,
                     ),
-                  ],
+                    child: AnimatedSize(
+                      duration: HudTokens.slow,
+                      curve: HudTokens.easeOut,
+                      child: content,
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -480,8 +639,6 @@ class HudDomainPopoverContent extends StatefulWidget {
 }
 
 class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
-  bool _advancedDisplayOpen = false;
-  bool _advancedControlOpen = false;
   bool _resolutionsExpanded = false;
   bool _virtualDisplayExpanded = false;
   Resolution? _localResolution;
@@ -596,38 +753,49 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
 
   // ── Shared Layout Primitives ───────────────────────────────────────────────
 
+  static final Map<String, bool> _advancedMemory = {};
+
   Widget _sectionHeader(
     HudSurfacePalette palette,
     String title, {
     String? summary,
+    CommandBoundary? boundary,
   }) {
     return Padding(
-      padding: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.only(bottom: 8),
       child: Row(
         children: [
-          Expanded(
+          Flexible(
             child: Text(
               title,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                color: palette.mutedFg,
-                fontSize: 11,
+                color: palette.faintFg,
+                fontSize: 11.5,
                 fontWeight: FontWeight.w600,
                 letterSpacing: 0.3,
               ),
             ),
           ),
+          if (boundary != null) ...[
+            const SizedBox(width: 6),
+            HudBoundaryTag(boundary: boundary, dense: true),
+          ],
+          const Spacer(),
           if (summary != null && summary.isNotEmpty) ...[
             const SizedBox(width: 8),
-            Text(
-              summary,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: palette.accent,
-                fontSize: 11,
-                fontWeight: FontWeight.w600,
+            Flexible(
+              child: Text(
+                summary,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.right,
+                style: TextStyle(
+                  color: palette.mutedFg,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                ),
               ),
             ),
           ],
@@ -638,8 +806,25 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
 
   Widget _sectionDivider(HudSurfacePalette palette) {
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 10),
+      padding: const EdgeInsets.symmetric(vertical: 12),
       child: Divider(height: 1, thickness: 1, color: palette.border),
+    );
+  }
+
+  Widget _iconBox(
+    HudSurfacePalette palette,
+    IconData icon, {
+    Color? color,
+    Color? fill,
+  }) {
+    return Container(
+      width: 28,
+      height: 28,
+      decoration: BoxDecoration(
+        color: fill ?? palette.subtleFill,
+        borderRadius: BorderRadius.circular(HudTokens.radiusSm),
+      ),
+      child: Icon(icon, size: 15, color: color ?? palette.mutedFg),
     );
   }
 
@@ -649,6 +834,7 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
     required SessionCapabilitySnapshot snap,
     required bool value,
     String? labelOverride,
+    String? description,
     double indent = 0,
   }) {
     final desc = SessionCommandRegistry.byId(commandId);
@@ -659,45 +845,62 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
     final shortcut = desc.shortcutActionId != null
         ? ShortcutDisplay.formatFor(desc.shortcutActionId!)
         : null;
+    final dim = disabled != null ? 0.42 : 1.0;
 
     return Padding(
       padding: EdgeInsets.only(left: indent, bottom: 2),
       child: InkWell(
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(HudTokens.radiusMd),
         onTap: disabled != null ? null : () => _exec(commandId),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              Icon(
-                desc.icon,
-                size: 16,
-                color: disabled != null
-                    ? palette.mutedFg.withOpacity(0.5)
-                    : (value ? palette.accent : palette.mutedFg),
+              Opacity(
+                opacity: dim,
+                child: _iconBox(
+                  palette,
+                  desc.icon,
+                  color: value ? palette.accent : palette.mutedFg,
+                ),
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 11),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(
-                      labelOverride ?? translate(desc.labelKey),
-                      maxLines: 2,
-                      softWrap: true,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: disabled != null
-                            ? palette.mutedFg.withOpacity(0.65)
-                            : palette.fg,
-                        fontSize: 12.5,
-                        height: 1.25,
+                    Opacity(
+                      opacity: dim,
+                      child: Text(
+                        labelOverride ?? translate(desc.labelKey),
+                        maxLines: 2,
+                        softWrap: true,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: palette.fg,
+                          fontSize: 13,
+                          height: 1.25,
+                        ),
                       ),
                     ),
+                    if (description != null && disabled == null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Text(
+                          description,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: palette.faintFg,
+                            fontSize: 11.5,
+                            height: 1.35,
+                          ),
+                        ),
+                      ),
                     if (disabled != null) _disabledReasonRow(palette, disabled),
-                    if (disabled == null && shortcut != null)
+                    if (disabled == null && description == null && shortcut != null)
                       Padding(
                         padding: const EdgeInsets.only(top: 2),
                         child: Text(
@@ -705,7 +908,7 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            color: palette.mutedFg,
+                            color: palette.faintFg,
                             fontSize: 10.5,
                           ),
                         ),
@@ -714,14 +917,9 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
                 ),
               ),
               const SizedBox(width: 8),
-              Transform.scale(
-                scale: 0.78,
-                alignment: Alignment.centerRight,
-                child: Switch(
-                  value: value,
-                  onChanged: disabled != null ? null : (_) => _exec(commandId),
-                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                ),
+              HudSwitch(
+                value: value,
+                onChanged: disabled != null ? null : (_) => _exec(commandId),
               ),
             ],
           ),
@@ -735,6 +933,7 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
     required String commandId,
     required SessionCapabilitySnapshot snap,
     String? labelOverride,
+    String? description,
     bool dismiss = true,
     bool danger = false,
     Widget? trailing,
@@ -747,80 +946,121 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
     final shortcut = desc.shortcutActionId != null
         ? ShortcutDisplay.formatFor(desc.shortcutActionId!)
         : null;
-
-    final fg = danger ? palette.dangerFg : palette.fg;
+    final dim = disabled != null ? 0.42 : 1.0;
 
     return Padding(
-      padding: const EdgeInsets.only(bottom: 4),
-      child: Material(
-        color: danger ? palette.dangerBg.withOpacity(0.55) : palette.subtleFill,
-        borderRadius: BorderRadius.circular(8),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(8),
-          onTap: disabled != null
-              ? null
-              : () => _exec(commandId, dismiss: dismiss),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(
-                color: danger ? palette.dangerBorder : palette.border,
-                width: 1,
-              ),
-            ),
-            child: Row(
-              children: [
-                Icon(
+      padding: const EdgeInsets.only(bottom: 2),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(HudTokens.radiusMd),
+        hoverColor: danger ? palette.dangerBg : null,
+        onTap: disabled != null
+            ? null
+            : () => _exec(commandId, dismiss: dismiss),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+          child: Row(
+            children: [
+              Opacity(
+                opacity: dim,
+                child: _iconBox(
+                  palette,
                   desc.icon,
-                  size: 16,
-                  color: disabled != null
-                      ? palette.mutedFg.withOpacity(0.5)
-                      : (danger ? palette.dangerFg : palette.mutedFg),
+                  color: danger ? palette.dangerFg : palette.mutedFg,
+                  fill: danger ? palette.dangerBg : null,
                 ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
+              ),
+              const SizedBox(width: 11),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Opacity(
+                      opacity: dim,
+                      child: Text(
                         labelOverride ?? translate(desc.labelKey),
                         maxLines: 2,
                         softWrap: true,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          color: disabled != null
-                              ? palette.mutedFg.withOpacity(0.65)
-                              : fg,
-                          fontSize: 12.5,
+                          color: palette.fg,
+                          fontSize: 13,
                           fontWeight:
                               danger ? FontWeight.w500 : FontWeight.normal,
                         ),
                       ),
-                      if (disabled != null)
-                        _disabledReasonRow(palette, disabled),
-                    ],
+                    ),
+                    if (description != null && disabled == null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Text(
+                          description,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: palette.faintFg,
+                            fontSize: 11.5,
+                          ),
+                        ),
+                      ),
+                    if (disabled != null)
+                      _disabledReasonRow(palette, disabled),
+                  ],
+                ),
+              ),
+              if (shortcut != null && disabled == null) ...[
+                const SizedBox(width: 8),
+                Text(
+                  shortcut,
+                  style: TextStyle(
+                    color: danger
+                        ? palette.dangerFg.withOpacity(0.8)
+                        : palette.faintFg,
+                    fontSize: 10.5,
                   ),
                 ),
-                if (shortcut != null && disabled == null) ...[
-                  const SizedBox(width: 8),
-                  Text(
-                    shortcut,
-                    style: TextStyle(
-                      color: danger
-                          ? palette.dangerFg.withOpacity(0.8)
-                          : palette.mutedFg,
-                      fontSize: 10.5,
-                    ),
-                  ),
-                ],
-                if (trailing != null) ...[
-                  const SizedBox(width: 4),
-                  trailing,
-                ],
               ],
-            ),
+              if (trailing != null) ...[
+                const SizedBox(width: 4),
+                trailing,
+              ] else if (disabled == null) ...[
+                const SizedBox(width: 4),
+                Icon(Icons.chevron_right, size: 16, color: palette.faintFg),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _quickFixButton(HudSurfacePalette palette, String fixCommandId) {
+    return Material(
+      type: MaterialType.transparency,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(HudTokens.radiusXs),
+        onTap: () => _exec(fixCommandId),
+        child: Container(
+          height: 22,
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          decoration: BoxDecoration(
+            color: palette.accentSoft,
+            borderRadius: BorderRadius.circular(HudTokens.radiusXs),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.auto_fix_high_outlined, size: 12, color: palette.accent),
+              const SizedBox(width: 4),
+              Text(
+                translate(SessionCommandRegistry.quickFixLabelKey(fixCommandId)),
+                style: TextStyle(
+                  color: palette.accent,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
           ),
         ),
       ),
@@ -833,29 +1073,19 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
         ? '${translate(disabled.reasonKey)} (${disabled.detailSuffix})'
         : translate(disabled.reasonKey);
     return Padding(
-      padding: const EdgeInsets.only(top: 2),
+      padding: const EdgeInsets.only(top: 3),
       child: Wrap(
         spacing: 6,
-        runSpacing: 2,
+        runSpacing: 4,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
+          Icon(Icons.info_outline, size: 12, color: palette.warningFg),
           Text(
             reasonText,
-            style: TextStyle(color: palette.warningFg, fontSize: 11),
+            style: TextStyle(color: palette.warningFg, fontSize: 11.5),
           ),
           if (disabled.quickFixCommandId != null)
-            InkWell(
-              onTap: () => _exec(disabled.quickFixCommandId!),
-              child: Text(
-                translate('Exit View Mode'),
-                style: TextStyle(
-                  color: palette.accent,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                  decoration: TextDecoration.underline,
-                ),
-              ),
-            ),
+            _quickFixButton(palette, disabled.quickFixCommandId!),
         ],
       ),
     );
@@ -868,46 +1098,51 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
     required VoidCallback? onTap,
     IconData? icon,
   }) {
-    return InkWell(
-      borderRadius: BorderRadius.circular(8),
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-        decoration: BoxDecoration(
-          color: selected ? palette.accent.withOpacity(0.20) : palette.subtleFill,
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(
-            color: selected ? palette.accent : palette.border,
-            width: 1,
+    final enabled = onTap != null;
+    return Material(
+      type: MaterialType.transparency,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(HudTokens.radiusSm),
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: HudTokens.fast,
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          decoration: BoxDecoration(
+            color: selected ? palette.accentSoft : palette.subtleFill,
+            borderRadius: BorderRadius.circular(HudTokens.radiusSm),
+            border: Border.all(
+              color: selected ? Colors.transparent : palette.border,
+              width: 1,
+            ),
           ),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            if (icon != null) ...[
-              Icon(
-                icon,
-                size: 14,
-                color: selected ? palette.accent : palette.mutedFg,
-              ),
-              const SizedBox(width: 4),
-            ],
-            Flexible(
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: onTap == null
-                      ? palette.mutedFg.withOpacity(0.5)
-                      : (selected ? palette.accent : palette.fg),
-                  fontSize: 12,
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              if (icon != null) ...[
+                Icon(
+                  icon,
+                  size: 14,
+                  color: selected ? palette.accent : palette.mutedFg,
+                ),
+                const SizedBox(width: 5),
+              ],
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: !enabled
+                        ? palette.faintFg
+                        : (selected ? palette.accent : palette.fg),
+                    fontSize: 12,
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
+                  ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -915,56 +1150,78 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
 
   Widget _advancedExpander(
     HudSurfacePalette palette, {
-    required String title,
-    required bool expanded,
-    required VoidCallback onToggle,
+    required String memoryKey,
+    String? summary,
     required List<Widget> children,
   }) {
+    final expanded = _advancedMemory[memoryKey] ?? false;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
         InkWell(
-          borderRadius: BorderRadius.circular(8),
-          onTap: onToggle,
+          borderRadius: BorderRadius.circular(HudTokens.radiusSm),
+          onTap: () => setState(() => _advancedMemory[memoryKey] = !expanded),
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 7),
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
             child: Row(
               children: [
                 Icon(Icons.tune_outlined, size: 15, color: palette.mutedFg),
-                const SizedBox(width: 6),
-                Expanded(
+                const SizedBox(width: 8),
+                Text(
+                  translate('Advanced'),
+                  style: TextStyle(
+                    color: palette.mutedFg,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                  decoration: BoxDecoration(
+                    color: palette.subtleFill,
+                    borderRadius: BorderRadius.circular(4),
+                    border: Border.all(color: palette.border),
+                  ),
                   child: Text(
-                    title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                    'TIER 3',
                     style: TextStyle(
-                      color: palette.fg,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
+                      color: palette.faintFg,
+                      fontSize: 9.5,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.4,
                     ),
                   ),
                 ),
-                Icon(
-                  expanded
-                      ? Icons.keyboard_arrow_up
-                      : Icons.keyboard_arrow_right,
-                  size: 18,
-                  color: palette.mutedFg,
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    summary ?? '',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.right,
+                    style: TextStyle(color: palette.faintFg, fontSize: 11.5),
+                  ),
+                ),
+                const SizedBox(width: 4),
+                AnimatedRotation(
+                  turns: expanded ? 0.5 : 0,
+                  duration: HudTokens.med,
+                  curve: HudTokens.easeOut,
+                  child: Icon(
+                    Icons.keyboard_arrow_down,
+                    size: 18,
+                    color: palette.faintFg,
+                  ),
                 ),
               ],
             ),
           ),
         ),
         if (expanded)
-          Container(
-            margin: const EdgeInsets.only(top: 6),
-            padding: const EdgeInsets.all(8),
-            decoration: BoxDecoration(
-              color: palette.subtleFill,
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: palette.border, width: 1),
-            ),
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               mainAxisSize: MainAxisSize.min,
@@ -972,6 +1229,35 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
             ),
           ),
       ],
+    );
+  }
+
+  Widget _unsupportedFooter(
+    HudSurfacePalette palette,
+    CommandDomain domain,
+    SessionCapabilitySnapshot snap,
+  ) {
+    final hidden = SessionCommandRegistry.unsupportedInDomain(domain, snap);
+    if (hidden.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: Tooltip(
+        message: hidden.map((d) => translate(d.labelKey)).join(', '),
+        child: Row(
+          children: [
+            Icon(Icons.info_outline, size: 12, color: palette.faintFg),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                '${translate('Hidden because this remote does not support them')}: ${hidden.length}',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: palette.faintFg, fontSize: 11.5),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -1005,6 +1291,7 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
           _sectionHeader(
             palette,
             translate('Monitor'),
+            boundary: CommandBoundary.host,
             summary: snap.currentDisplay == kAllDisplayValue
                 ? translate('All monitors')
                 : '#${snap.currentDisplay + 1} / ${snap.displaysCount}',
@@ -1031,7 +1318,8 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
         // Viewport scaling + continuous slider
         _sectionHeader(
           palette,
-          translate('View Mode'),
+          translate('Scale'),
+          boundary: CommandBoundary.client,
           summary: scaleSummary,
         ),
         Wrap(
@@ -1074,7 +1362,10 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
           spacing: 6,
           runSpacing: 6,
           children: [
-            if (snap.isDesktopClient && !snap.isWebClient && snap.canAdjustWindow)
+            if (snap.isDesktopClient &&
+                !snap.isWebClient &&
+                snap.canAdjustWindow &&
+                !snap.isFullscreen)
               _segmentedChip(
                 palette,
                 icon: Icons.aspect_ratio_outlined,
@@ -1121,6 +1412,7 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
         _sectionHeader(
           palette,
           translate('Image Quality'),
+          boundary: CommandBoundary.host,
           summary: qualitySummary,
         ),
         Wrap(
@@ -1157,10 +1449,23 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
         // Inline Resolution section (replaces hover submenu)
         if (snap.isDefaultConn &&
             snap.keyboardEnabled &&
-            (snap.isVirtualDisplayResolution || snap.resolutionsCount > 1) &&
-            snap.currentDisplay != kAllDisplayValue) ...[
+            (snap.isVirtualDisplayResolution || snap.resolutionsCount > 1)) ...[
           _sectionDivider(palette),
-          _buildResolutionInlineSection(palette, snap),
+          if (snap.currentDisplay == kAllDisplayValue) ...[
+            _sectionHeader(
+              palette,
+              translate('Resolution'),
+              boundary: CommandBoundary.host,
+            ),
+            _disabledReasonRow(
+              palette,
+              const CommandDisabled(
+                'Unavailable while showing all monitors',
+                quickFixCommandId: kHudCommandSwitchToFirstDisplay,
+              ),
+            ),
+          ] else
+            _buildResolutionInlineSection(palette, snap),
         ],
 
         // Inline Virtual Display section
@@ -1173,10 +1478,12 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
         _sectionDivider(palette),
         _advancedExpander(
           palette,
-          title: translate('Advanced'),
-          expanded: _advancedDisplayOpen,
-          onToggle: () =>
-              setState(() => _advancedDisplayOpen = !_advancedDisplayOpen),
+          memoryKey: 'display',
+          summary: [
+            if (snap.hasAlternativeCodecs) translate('Codec'),
+            translate('True color (4:4:4)'),
+            translate('Show quality monitor'),
+          ].join(' · '),
           children: [
             if (snap.hasAlternativeCodecs) ...[
               _sectionHeader(
@@ -1279,6 +1586,7 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
             ],
           ],
         ),
+        _unsupportedFooter(palette, CommandDomain.display, snap),
       ],
     );
   }
@@ -1302,68 +1610,17 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
       }
     }
 
-    Widget spatialCanvas;
+    final selected = snap.currentDisplay == kAllDisplayValue
+        ? {for (var i = 0; i < displays.length; i++) i}
+        : {snap.currentDisplay};
+    final Widget spatialCanvas;
     if (rect != null && rect.width > 0 && rect.height > 0) {
-      const double boxWidth = 260;
-      const double boxHeight = 76;
-      final scale = math.min(
-        (boxWidth - 16) / rect.width,
-        (boxHeight - 16) / rect.height,
-      );
-      final totalW = rect.width * scale;
-      final totalH = rect.height * scale;
-      final offsetX = (boxWidth - totalW) / 2;
-      final offsetY = (boxHeight - totalH) / 2;
-
-      spatialCanvas = SizedBox(
-        width: boxWidth,
-        height: boxHeight,
-        child: Stack(
-          children: [
-            for (var i = 0; i < displays.length; i++)
-              Positioned(
-                left: (displays[i].x - rect.left) * scale + offsetX,
-                top: (displays[i].y - rect.top) * scale + offsetY,
-                width: math.max(24, (displays[i].width / displays[i].scale) * scale),
-                height: math.max(20, (displays[i].height / displays[i].scale) * scale),
-                child: Padding(
-                  padding: const EdgeInsets.all(1.5),
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(5),
-                    onTap: () => selectMonitor(i),
-                    child: Container(
-                      decoration: BoxDecoration(
-                        color: snap.currentDisplay == i ||
-                                snap.currentDisplay == kAllDisplayValue
-                            ? palette.accent.withOpacity(0.28)
-                            : palette.subtleFill,
-                        borderRadius: BorderRadius.circular(5),
-                        border: Border.all(
-                          color: snap.currentDisplay == i ||
-                                  snap.currentDisplay == kAllDisplayValue
-                              ? palette.accent
-                              : palette.border,
-                          width: snap.currentDisplay == i ? 1.8 : 1.0,
-                        ),
-                      ),
-                      child: Center(
-                        child: Text(
-                          '${i + 1}',
-                          style: TextStyle(
-                            color: snap.currentDisplay == i
-                                ? palette.accent
-                                : palette.fg,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-          ],
-        ),
+      spatialCanvas = HudMonitorTopology(
+        monitors: hudMonitorRectsOf(pi),
+        selected: selected,
+        onSelect: selectMonitor,
+        height: 112,
+        primaryLabel: translate('Primary'),
       );
     } else {
       spatialCanvas = Wrap(
@@ -1382,26 +1639,25 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
     }
 
     return Container(
-      padding: const EdgeInsets.all(8),
-      decoration: BoxDecoration(
-        color: palette.subtleFill,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: palette.border, width: 1),
-      ),
+      padding: EdgeInsets.zero,
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Center(child: spatialCanvas),
+          spatialCanvas,
           if (snap.isDesktopClient &&
               !snap.isWebClient &&
               snap.isSupportMultiDisplay &&
               displays.length > 1) ...[
-            const SizedBox(height: 6),
-            _segmentedChip(
-              palette,
-              icon: Icons.view_carousel_outlined,
-              label: translate('All monitors'),
-              selected: snap.currentDisplay == kAllDisplayValue,
-              onTap: () => selectMonitor(kAllDisplayValue),
+            const SizedBox(height: 8),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: _segmentedChip(
+                palette,
+                icon: Icons.view_carousel_outlined,
+                label: translate('All monitors'),
+                selected: snap.currentDisplay == kAllDisplayValue,
+                onTap: () => selectMonitor(kAllDisplayValue),
+              ),
             ),
           ],
         ],
@@ -1469,16 +1725,18 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
             padding: const EdgeInsets.symmetric(vertical: 4),
             child: Row(
               children: [
-                Expanded(
-                  child: Text(
-                    translate('Resolution'),
-                    style: TextStyle(
-                      color: palette.mutedFg,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                    ),
+                Text(
+                  translate('Resolution'),
+                  style: TextStyle(
+                    color: palette.faintFg,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 0.3,
                   ),
                 ),
+                const SizedBox(width: 6),
+                const HudBoundaryTag(boundary: CommandBoundary.host, dense: true),
+                const Spacer(),
                 Text(
                   curLabel,
                   style: TextStyle(
@@ -1613,6 +1871,9 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
             spacing: 6,
             runSpacing: 6,
             children: [
+              if (rect == null && resolutions.isEmpty)
+                for (var i = 0; i < 4; i++)
+                  const HudSkeletonBlock(width: 94, height: 30),
               for (final r in resolutions)
                 _segmentedChip(
                   palette,
@@ -1831,31 +2092,42 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
-        _sectionHeader(palette, translate('Input & control')),
-        _toggleRow(
+        if (snap.viewOnly)
+          _banner(
+            palette,
+            tone: ActiveBadgeTone.warning,
+            icon: Icons.visibility_outlined,
+            title: translate('View Mode'),
+            body: translate(
+                'Your keyboard, mouse and clipboard are not sent to the remote.'),
+            fixCommandId: kShortcutActionToggleViewOnly,
+          ),
+        _buildControlModeSwitch(palette, snap),
+        _sectionHeader(
           palette,
-          commandId: kShortcutActionToggleViewOnly,
-          snap: snap,
-          value: snap.viewOnly,
-        ),
-        _toggleRow(
-          palette,
-          commandId: kShortcutActionToggleShowMyCursor,
-          snap: snap,
-          value: snap.showMyCursor,
-          indent: 14,
+          translate('Remote input'),
+          boundary: CommandBoundary.host,
         ),
         _toggleRow(
           palette,
           commandId: kShortcutActionToggleBlockInput,
           snap: snap,
           value: snap.blockInput,
+          description: translate('Lock the physical keyboard and mouse of the remote user'),
         ),
         _toggleRow(
           palette,
           commandId: kShortcutActionToggleRelativeMouseMode,
           snap: snap,
           value: snap.relativeMouseMode,
+          description:
+              '${translate('For games and 3D apps')} · ${HudRelativeMouseEscapePill.formatExitHint(isMac: snap.isMacOSClient)}',
+        ),
+        _toggleRow(
+          palette,
+          commandId: kShortcutActionToggleShowMyCursor,
+          snap: snap,
+          value: snap.showMyCursor,
         ),
 
         // Mobile touch / mouse mode & gestures
@@ -2004,6 +2276,11 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
         ],
 
         _sectionDivider(palette),
+        _sectionHeader(
+          palette,
+          translate('Local mapping'),
+          boundary: CommandBoundary.client,
+        ),
         _toggleRow(
           palette,
           commandId: kShortcutActionToggleSwapCtrlCmd,
@@ -2033,10 +2310,12 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
           _sectionDivider(palette),
           _advancedExpander(
             palette,
-            title: translate('Advanced'),
-            expanded: _advancedControlOpen,
-            onToggle: () =>
-                setState(() => _advancedControlOpen = !_advancedControlOpen),
+            memoryKey: 'control',
+            summary: [
+              if (snap.supportedKeyboardModes.isNotEmpty)
+                translate('Keyboard mode'),
+              translate('Local keyboard type'),
+            ].join(' · '),
             children: [
               if (snap.supportedKeyboardModes.isNotEmpty) ...[
                 _sectionHeader(
@@ -2127,6 +2406,148 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
             ],
           ),
         ],
+        _unsupportedFooter(palette, CommandDomain.control, snap),
+      ],
+    );
+  }
+
+  Widget _banner(
+    HudSurfacePalette palette, {
+    required ActiveBadgeTone tone,
+    required IconData icon,
+    required String title,
+    required String body,
+    String? fixCommandId,
+  }) {
+    final (bg, fg, _) = palette.toneColors(tone);
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.fromLTRB(12, 11, 12, 11),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(HudTokens.radiusMd + 2),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 1),
+            child: Icon(icon, size: 16, color: fg),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  title,
+                  style: TextStyle(
+                    color: palette.fg,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  body,
+                  style: TextStyle(
+                    color: palette.mutedFg,
+                    fontSize: 12,
+                    height: 1.5,
+                  ),
+                ),
+                if (fixCommandId != null) ...[
+                  const SizedBox(height: 7),
+                  _quickFixButton(palette, fixCommandId),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildControlModeSwitch(
+    HudSurfacePalette palette,
+    SessionCapabilitySnapshot snap,
+  ) {
+    final desc = SessionCommandRegistry.byId(kShortcutActionToggleViewOnly);
+    if (desc == null) return const SizedBox.shrink();
+    final availability = desc.evaluate(snap);
+    if (availability is CommandHidden) return const SizedBox.shrink();
+    final enabled = availability is CommandAvailable;
+    Widget option(bool viewOnly, IconData icon, String label) {
+      final selected = snap.viewOnly == viewOnly;
+      return Expanded(
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(HudTokens.radiusSm),
+            onTap: !enabled || selected
+                ? null
+                : () => _exec(kShortcutActionToggleViewOnly),
+            child: AnimatedContainer(
+              duration: HudTokens.fast,
+              height: 34,
+              decoration: BoxDecoration(
+                color: selected ? palette.surface(HudSurfaceLevel.solid) : null,
+                borderRadius: BorderRadius.circular(HudTokens.radiusSm),
+                border: selected ? Border.all(color: palette.border) : null,
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(icon,
+                      size: 14,
+                      color: selected ? palette.fg : palette.mutedFg),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: selected ? palette.fg : palette.mutedFg,
+                        fontSize: 12.5,
+                        fontWeight:
+                            selected ? FontWeight.w600 : FontWeight.normal,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _sectionHeader(
+          palette,
+          translate('Control mode'),
+          boundary: CommandBoundary.host,
+        ),
+        Container(
+          padding: const EdgeInsets.all(3),
+          decoration: BoxDecoration(
+            color: palette.subtleFill,
+            borderRadius: BorderRadius.circular(HudTokens.radiusMd),
+            border: Border.all(color: palette.border),
+          ),
+          child: Row(
+            children: [
+              option(false, Icons.mouse_outlined, translate('Full control')),
+              option(true, Icons.visibility_outlined, translate('View Mode')),
+            ],
+          ),
+        ),
+        _sectionDivider(palette),
       ],
     );
   }
@@ -2138,107 +2559,284 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
     HudSurfacePalette palette,
     SessionCapabilitySnapshot snap,
   ) {
+    HudChannelLane? lane(
+      String commandId, {
+      required IconData icon,
+      required String title,
+      required String meta,
+      required HudFlowDirection direction,
+      required bool flowing,
+    }) {
+      final desc = SessionCommandRegistry.byId(commandId);
+      if (desc == null) return null;
+      final availability = desc.evaluate(snap);
+      if (availability is CommandHidden) return null;
+      final disabled = availability is CommandDisabled ? availability : null;
+      return HudChannelLane(
+        icon: icon,
+        title: title,
+        meta: meta,
+        direction: direction,
+        active: flowing && disabled == null,
+        enabled: disabled == null,
+        onTap: disabled == null ? () => _exec(commandId) : null,
+        trailing: HudSwitch(
+          value: flowing && disabled == null,
+          onChanged: disabled == null ? (_) => _exec(commandId) : null,
+        ),
+        footer: disabled != null ? _disabledReasonRow(palette, disabled) : null,
+      );
+    }
+
+    final clipboardFlowing = !(snap.viewOnly || snap.disableClipboard);
+    final lanes = <HudChannelLane>[
+      if (lane(
+        kShortcutActionToggleMute,
+        icon: Icons.volume_up_outlined,
+        title: translate('Audio'),
+        meta: translate('Remote to local'),
+        direction: HudFlowDirection.remoteToLocal,
+        flowing: !snap.muted,
+      )
+          case final l?)
+        l,
+      if (lane(
+        kShortcutActionToggleDisableClipboard,
+        icon: Icons.content_paste_outlined,
+        title: translate('Clipboard'),
+        meta: translate('Two-way sync'),
+        direction: HudFlowDirection.both,
+        flowing: clipboardFlowing,
+      )
+          case final l?)
+        l,
+      if (lane(
+        kShortcutActionToggleEnableFileCopyPaste,
+        icon: Icons.file_copy_outlined,
+        title: translate('Enable file copy and paste'),
+        meta: translate('Two-way, through the clipboard'),
+        direction: HudFlowDirection.both,
+        flowing: snap.enableFileCopyPaste && clipboardFlowing,
+      )
+          case final l?)
+        l,
+    ];
+
+    final localPlatform = snap.isMacOSClient
+        ? 'macOS'
+        : snap.isWindowsClient
+            ? 'Windows'
+            : snap.isLinuxClient
+                ? 'Linux'
+                : snap.isAndroidClient
+                    ? 'Android'
+                    : snap.isIOSClient
+                        ? 'iOS'
+                        : null;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
-        _sectionHeader(
-          palette,
-          translate('Audio'),
-          summary: snap.muted ? translate('Mute') : null,
-        ),
-        _toggleRow(
-          palette,
-          commandId: kShortcutActionToggleMute,
-          snap: snap,
-          value: snap.muted,
-        ),
-        _sectionDivider(palette),
-        _sectionHeader(
-          palette,
-          translate('Clipboard'),
-          summary: (snap.viewOnly || snap.disableClipboard)
-              ? translate('Disable clipboard')
-              : null,
-        ),
-        _toggleRow(
-          palette,
-          commandId: kShortcutActionToggleDisableClipboard,
-          snap: snap,
-          value: snap.viewOnly || snap.disableClipboard,
-        ),
-        _toggleRow(
-          palette,
-          commandId: kShortcutActionToggleEnableFileCopyPaste,
-          snap: snap,
-          value: snap.enableFileCopyPaste,
-        ),
-        const SizedBox(height: 4),
+        if (lanes.isNotEmpty)
+          HudChannelTunnel(
+            localTitle: translate('Local'),
+            localSubtitle: localPlatform,
+            localIcon: snap.isMobileClient
+                ? Icons.smartphone_outlined
+                : Icons.laptop_outlined,
+            remoteTitle: translate('Remote'),
+            remoteSubtitle: pi.hostname.isNotEmpty ? pi.hostname : widget.id,
+            lanes: lanes,
+          ),
+        const SizedBox(height: 8),
         _actionRow(
           palette,
           commandId: kShortcutActionSendClipboardKeystrokes,
           snap: snap,
+          description: translate(
+              'For login screens, BIOS and VMs that do not support paste'),
         ),
+        _unsupportedFooter(palette, CommandDomain.channels, snap),
       ],
     );
   }
 
   // ── 4. Sub-session & Capture Tools Domain ──────────────────────────────────
 
+  Widget _toolTile(
+    HudSurfacePalette palette,
+    SessionCapabilitySnapshot snap, {
+    required String commandId,
+    String? label,
+    String? meta,
+    bool external = false,
+    bool active = false,
+    DateTime? startedAt,
+    double width = 110,
+  }) {
+    final desc = SessionCommandRegistry.byId(commandId);
+    if (desc == null) return const SizedBox.shrink();
+    final availability = desc.evaluate(snap);
+    if (availability is CommandHidden) return const SizedBox.shrink();
+    final disabled = availability is CommandDisabled ? availability : null;
+    final metaStyle = TextStyle(
+      color: active ? palette.dangerFg : palette.faintFg,
+      fontSize: 10.5,
+      fontFeatures: active ? const [FontFeature.tabularFigures()] : null,
+    );
+    final tile = Material(
+      type: MaterialType.transparency,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(HudTokens.radiusLg - 2),
+        onTap: disabled != null ? null : () => _exec(commandId),
+        child: Container(
+          width: width,
+          constraints: const BoxConstraints(minHeight: 92),
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: active ? palette.dangerBg : palette.subtleFill,
+            borderRadius: BorderRadius.circular(HudTokens.radiusLg - 2),
+            border: Border.all(
+              color: active ? palette.dangerBorder : Colors.transparent,
+            ),
+          ),
+          child: Opacity(
+            opacity: disabled != null ? 0.45 : 1,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Container(
+                      width: 30,
+                      height: 30,
+                      decoration: BoxDecoration(
+                        color: palette.surface(HudSurfaceLevel.solid),
+                        borderRadius: BorderRadius.circular(9),
+                        border: Border.all(color: palette.border),
+                      ),
+                      child: Icon(
+                        desc.icon,
+                        size: 16,
+                        color: active ? palette.dangerFg : palette.fg,
+                      ),
+                    ),
+                    const Spacer(),
+                    if (external)
+                      Icon(Icons.open_in_new, size: 12, color: palette.faintFg),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  label ?? translate(desc.labelKey),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: palette.fg,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                if (active && startedAt != null)
+                  HudElapsedText(startedAt: startedAt, style: metaStyle)
+                else if (disabled != null)
+                  Text(
+                    translate(disabled.reasonKey),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: metaStyle,
+                  )
+                else if (meta != null)
+                  Text(
+                    meta,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: metaStyle,
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    return disabled != null
+        ? Tooltip(message: translate(disabled.reasonKey), child: tile)
+        : tile;
+  }
+
   Widget _buildToolsDomain(
     BuildContext context,
     HudSurfacePalette palette,
     SessionCapabilitySnapshot snap,
   ) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (snap.isDefaultConn && snap.isDesktopClient) ...[
-          _sectionHeader(palette, translate('Tools')),
-          _actionRow(
-            palette,
-            commandId: kHudCommandOpenFileTransfer,
-            snap: snap,
-          ),
-          _actionRow(
-            palette,
-            commandId: kHudCommandOpenTerminal,
-            snap: snap,
-            labelOverride: '${translate('Terminal')} (beta)',
-          ),
-          _actionRow(
-            palette,
-            commandId: kHudCommandOpenTcpTunneling,
-            snap: snap,
-          ),
-          _actionRow(
-            palette,
-            commandId: kHudCommandOpenViewCamera,
-            snap: snap,
-          ),
-          _sectionDivider(palette),
+    final showSubSessions = snap.isDefaultConn && snap.isDesktopClient;
+    return LayoutBuilder(builder: (context, constraints) {
+      final maxW = constraints.maxWidth.isFinite ? constraints.maxWidth : 360;
+      final w = ((maxW - 16) / 3).floorToDouble();
+      final tiles = <Widget>[
+        if (showSubSessions) ...[
+          _toolTile(palette, snap,
+              commandId: kHudCommandOpenFileTransfer, external: true, width: w),
+          _toolTile(palette, snap,
+              commandId: kHudCommandOpenTerminal,
+              label: '${translate('Terminal')} (beta)',
+              external: true,
+              width: w),
+          _toolTile(palette, snap,
+              commandId: kHudCommandOpenTcpTunneling, external: true, width: w),
+          _toolTile(palette, snap,
+              commandId: kHudCommandOpenViewCamera, external: true, width: w),
         ],
-        _sectionHeader(palette, translate('Recording')),
-        _toggleRow(
+        _toolTile(
           palette,
+          snap,
           commandId: kShortcutActionToggleRecording,
-          snap: snap,
-          value: snap.isRecording,
-          labelOverride: translate(snap.isRecording
+          label: translate(snap.isRecording
               ? 'Stop session recording'
               : 'Start session recording'),
+          active: snap.isRecording,
+          startedAt: snap.recordingStartedAt,
+          width: w,
         ),
-        _actionRow(
+        _toolTile(
           palette,
+          snap,
           commandId: kShortcutActionScreenshot,
-          snap: snap,
-          labelOverride: snap.screenshotCooldownSeconds > 0
+          label: snap.screenshotCooldownSeconds > 0
               ? '${translate('Taking screenshot')} (${snap.screenshotCooldownSeconds}s)'
               : translate('Take screenshot'),
+          width: w,
         ),
-      ],
-    );
+      ];
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Wrap(spacing: 8, runSpacing: 8, children: tiles),
+          if (showSubSessions)
+            Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: Row(
+                children: [
+                  Icon(Icons.open_in_new, size: 12, color: palette.faintFg),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      translate('Tools with an arrow open in a new window'),
+                      style: TextStyle(color: palette.faintFg, fontSize: 11.5),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          _unsupportedFooter(palette, CommandDomain.tools, snap),
+        ],
+      );
+    });
   }
 
   // ── 5. Collaboration & Comms Domain ────────────────────────────────────────
@@ -2254,7 +2852,11 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
-        _sectionHeader(palette, translate('Collaboration')),
+        _sectionHeader(
+          palette,
+          translate('Collaboration'),
+          boundary: CommandBoundary.channel,
+        ),
         _actionRow(
           palette,
           commandId: kShortcutActionToggleChat,
@@ -2306,18 +2908,37 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
                     ),
                     const SizedBox(width: 8),
                     Expanded(
-                      child: Text(
-                        translate(inCall
-                            ? (snap.voiceCallStatus ==
-                                    VoiceCallStatus.waitingForResponse
-                                ? 'Waiting'
-                                : 'Voice call')
-                            : 'Voice call'),
-                        style: TextStyle(
-                          color: palette.fg,
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
-                        ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            translate(inCall
+                                ? (snap.voiceCallStatus ==
+                                        VoiceCallStatus.waitingForResponse
+                                    ? 'Waiting'
+                                    : 'Voice call')
+                                : 'Voice call'),
+                            style: TextStyle(
+                              color: palette.fg,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          if (snap.voiceCallStatus ==
+                                  VoiceCallStatus.connected &&
+                              snap.voiceCallStartedAt != null)
+                            HudElapsedText(
+                              startedAt: snap.voiceCallStartedAt!,
+                              style: TextStyle(
+                                color: palette.successFg,
+                                fontSize: 11,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures()
+                                ],
+                              ),
+                            ),
+                        ],
                       ),
                     ),
                     TextButton(
@@ -2403,6 +3024,7 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
         const SizedBox(height: 8),
         _actionRow(palette, commandId: kHudCommandOpenNote, snap: snap),
         _actionRow(palette, commandId: kHudCommandCopyFingerprint, snap: snap),
+        _unsupportedFooter(palette, CommandDomain.collab, snap),
       ],
     );
   }
@@ -2424,7 +3046,20 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
-        _sectionHeader(palette, translate('Security & power')),
+        if (snap.privacyModeActive.isNotEmpty)
+          _banner(
+            palette,
+            tone: ActiveBadgeTone.privacy,
+            icon: Icons.visibility_off_outlined,
+            title: translate('Privacy mode'),
+            body: translate(
+                'The remote physical screen is blacked out. Your view is not affected.'),
+          ),
+        _sectionHeader(
+          palette,
+          translate('Privacy'),
+          boundary: CommandBoundary.host,
+        ),
         if (showPrivacySection) _buildPrivacyCard(palette, snap),
         _toggleRow(
           palette,
@@ -2456,8 +3091,8 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
         Container(
           padding: const EdgeInsets.all(8),
           decoration: BoxDecoration(
-            color: palette.dangerBg.withOpacity(0.42),
-            borderRadius: BorderRadius.circular(10),
+            color: palette.dangerFg.withOpacity(0.05),
+            borderRadius: BorderRadius.circular(HudTokens.radiusLg),
             border: Border.all(color: palette.dangerBorder, width: 1),
           ),
           child: Column(
@@ -2473,9 +3108,14 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
                     translate('Danger zone'),
                     style: TextStyle(
                       color: palette.dangerFg,
-                      fontSize: 11,
+                      fontSize: 11.5,
                       fontWeight: FontWeight.w700,
                     ),
+                  ),
+                  const Spacer(),
+                  Text(
+                    translate('Requires confirmation'),
+                    style: TextStyle(color: palette.faintFg, fontSize: 10.5),
                   ),
                 ],
               ),
@@ -2507,6 +3147,7 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
             ],
           ),
         ),
+        _unsupportedFooter(palette, CommandDomain.security, snap),
       ],
     );
   }
@@ -2749,399 +3390,118 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
   }
 }
 
-/// Tier 3 searchable Command Palette driven by [SessionCommandRegistry].
-class HudCommandPaletteDialog extends StatefulWidget {
-  final SessionCapabilityStore store;
-  final SessionCommandContext Function({bool dismissAfter}) contextFactory;
-  final VoidCallback onClose;
-
-  const HudCommandPaletteDialog({
-    Key? key,
-    required this.store,
-    required this.contextFactory,
-    required this.onClose,
-  }) : super(key: key);
-
-  @override
-  State<HudCommandPaletteDialog> createState() =>
-      _HudCommandPaletteDialogState();
+/// Converts the peer's displays into [HudMonitorRect]s (logical size, real
+/// virtual-desktop position) for [HudMonitorTopology] and
+/// [HudMiniMonitorTopology].
+List<HudMonitorRect> hudMonitorRectsOf(PeerInfo pi) {
+  return [
+    for (var i = 0; i < pi.displays.length; i++)
+      HudMonitorRect(
+        index: i,
+        rect: Rect.fromLTWH(
+          pi.displays[i].x.toDouble(),
+          pi.displays[i].y.toDouble(),
+          pi.displays[i].width /
+              (pi.displays[i].scale > 0 ? pi.displays[i].scale : 1),
+          pi.displays[i].height /
+              (pi.displays[i].scale > 0 ? pi.displays[i].scale : 1),
+        ),
+        caption: '${pi.displays[i].width}\u00d7${pi.displays[i].height}',
+        primary: pi.displays[i].x == 0 && pi.displays[i].y == 0,
+      ),
+  ];
 }
 
-class _HudCommandPaletteDialogState extends State<HudCommandPaletteDialog> {
-  final TextEditingController _queryController = TextEditingController();
-  final FocusNode _inputFocusNode = FocusNode();
-  int _selectedIndex = 0;
+/// Tier 2 popover / drawer header: domain icon, title, live current-value
+/// summary (ticks every second while recording or in a call) and close.
+class HudDomainPopoverHeader extends StatelessWidget {
+  final CommandDomain domain;
+  final SessionCapabilityStore store;
+  final VoidCallback? onClose;
+  final String? titleKey;
+  final IconData? icon;
+  final EdgeInsetsGeometry padding;
 
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _inputFocusNode.requestFocus();
-    });
-  }
-
-  @override
-  void dispose() {
-    _queryController.dispose();
-    _inputFocusNode.dispose();
-    super.dispose();
-  }
-
-  Future<void> _runMatch(CommandSearchMatch match) async {
-    if (match.availability is! CommandAvailable) return;
-    widget.onClose();
-    await SessionCommandRegistry.execute(
-      match.descriptor.id,
-      widget.contextFactory(dismissAfter: true),
-    );
-  }
+  const HudDomainPopoverHeader({
+    Key? key,
+    required this.domain,
+    required this.store,
+    this.onClose,
+    this.titleKey,
+    this.icon,
+    this.padding = const EdgeInsets.fromLTRB(16, 14, 12, 12),
+  }) : super(key: key);
 
   @override
   Widget build(BuildContext context) {
     final palette = HudSurfacePalette.of(context);
-    return Obx(() {
-      final snap = widget.store.snapshot.value;
-      final matches =
-          SessionCommandRegistry.search(_queryController.text, snap);
-      if (_selectedIndex >= matches.length) {
-        _selectedIndex = matches.isEmpty ? 0 : matches.length - 1;
-      }
-
-      return Shortcuts(
-        shortcuts: const <ShortcutActivator, Intent>{
-          SingleActivator(LogicalKeyboardKey.escape): DismissIntent(),
-        },
-        child: Actions(
-          actions: <Type, Action<Intent>>{
-            DismissIntent: CallbackAction<DismissIntent>(
-              onInvoke: (_) {
-                widget.onClose();
-                return null;
-              },
+    return Container(
+      padding: padding,
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: palette.border)),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 32,
+            height: 32,
+            decoration: BoxDecoration(
+              color: palette.subtleFill,
+              borderRadius: BorderRadius.circular(HudTokens.radiusMd),
             ),
-          },
-          child: Focus(
-            onKeyEvent: (node, event) {
-              if (event is! KeyDownEvent) return KeyEventResult.ignored;
-              if (event.logicalKey == LogicalKeyboardKey.escape) {
-                widget.onClose();
-                return KeyEventResult.handled;
-              }
-              if (event.logicalKey == LogicalKeyboardKey.arrowDown &&
-                  matches.isNotEmpty) {
-                setState(() {
-                  _selectedIndex = (_selectedIndex + 1) % matches.length;
-                });
-                return KeyEventResult.handled;
-              }
-              if (event.logicalKey == LogicalKeyboardKey.arrowUp &&
-                  matches.isNotEmpty) {
-                setState(() {
-                  _selectedIndex =
-                      (_selectedIndex - 1 + matches.length) % matches.length;
-                });
-                return KeyEventResult.handled;
-              }
-              if (event.logicalKey == LogicalKeyboardKey.enter &&
-                  matches.isNotEmpty) {
-                unawaited(_runMatch(matches[_selectedIndex]));
-                return KeyEventResult.handled;
-              }
-              return KeyEventResult.ignored;
-            },
-            child: Stack(
+            child: Icon(
+              icon ?? SessionCommandRegistry.domainIcon(domain),
+              size: 16,
+              color: palette.fg,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
               children: [
-                Positioned.fill(
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: widget.onClose,
-                    child: Container(color: Colors.black.withOpacity(0.38)),
+                Text(
+                  translate(
+                      titleKey ?? SessionCommandRegistry.domainTitleKey(domain)),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: palette.fg,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
-                Align(
-                  alignment: const Alignment(0, -0.55),
-                  child: ConstrainedBox(
-                    constraints:
-                        const BoxConstraints(maxWidth: 520, maxHeight: 420),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                      child: Material(
-                        color: palette.popoverBg,
-                        elevation: 16,
-                        borderRadius: BorderRadius.circular(14),
-                        child: Container(
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(14),
-                            border: Border.all(color: palette.border, width: 1),
-                          ),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Padding(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 12, vertical: 8),
-                                child: Row(
-                                  children: [
-                                    Icon(Icons.search,
-                                        size: 18, color: palette.mutedFg),
-                                    const SizedBox(width: 8),
-                                    Expanded(
-                                      child: TextField(
-                                        controller: _queryController,
-                                        focusNode: _inputFocusNode,
-                                        onChanged: (_) =>
-                                            setState(() => _selectedIndex = 0),
-                                        style: TextStyle(
-                                            color: palette.fg, fontSize: 13.5),
-                                        decoration: InputDecoration(
-                                          isDense: true,
-                                          border: InputBorder.none,
-                                          hintText:
-                                              translate('Search commands'),
-                                          hintStyle: TextStyle(
-                                              color: palette.mutedFg,
-                                              fontSize: 13),
-                                        ),
-                                      ),
-                                    ),
-                                    IconButton(
-                                      iconSize: 16,
-                                      padding: EdgeInsets.zero,
-                                      constraints: const BoxConstraints(
-                                          minWidth: 26, minHeight: 26),
-                                      onPressed: widget.onClose,
-                                      icon: Icon(Icons.close,
-                                          color: palette.mutedFg),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              Divider(
-                                  height: 1,
-                                  thickness: 1,
-                                  color: palette.border),
-                              Flexible(
-                                child: matches.isEmpty
-                                    ? Padding(
-                                        padding: const EdgeInsets.all(24),
-                                        child: Text(
-                                          translate('No matching commands'),
-                                          style: TextStyle(
-                                              color: palette.mutedFg,
-                                              fontSize: 12.5),
-                                        ),
-                                      )
-                                    : ListView.builder(
-                                        shrinkWrap: true,
-                                        padding: const EdgeInsets.all(6),
-                                        itemCount: matches.length,
-                                        itemBuilder: (ctx, i) {
-                                          final m = matches[i];
-                                          final isSelected =
-                                              i == _selectedIndex;
-                                          final dis = m.availability
-                                                  is CommandDisabled
-                                              ? m.availability
-                                                  as CommandDisabled
-                                              : null;
-                                          final isDanger =
-                                              m.descriptor.risk ==
-                                                  CommandRisk.danger;
-                                          final shortcut = m.descriptor
-                                                      .shortcutActionId !=
-                                                  null
-                                              ? ShortcutDisplay.formatFor(m
-                                                  .descriptor.shortcutActionId!)
-                                              : null;
-
-                                          return InkWell(
-                                            borderRadius:
-                                                BorderRadius.circular(8),
-                                            onTap: dis != null
-                                                ? null
-                                                : () => _runMatch(m),
-                                            child: Container(
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                      horizontal: 10,
-                                                      vertical: 8),
-                                              decoration: BoxDecoration(
-                                                color: isSelected
-                                                    ? palette.accent
-                                                        .withOpacity(0.18)
-                                                    : Colors.transparent,
-                                                borderRadius:
-                                                    BorderRadius.circular(8),
-                                              ),
-                                              child: Row(
-                                                children: [
-                                                  Icon(
-                                                    m.descriptor.icon,
-                                                    size: 16,
-                                                    color: dis != null
-                                                        ? palette.mutedFg
-                                                            .withOpacity(0.45)
-                                                        : (isDanger
-                                                            ? palette.dangerFg
-                                                            : palette.mutedFg),
-                                                  ),
-                                                  const SizedBox(width: 8),
-                                                  Expanded(
-                                                    child: Column(
-                                                      crossAxisAlignment:
-                                                          CrossAxisAlignment
-                                                              .start,
-                                                      mainAxisSize:
-                                                          MainAxisSize.min,
-                                                      children: [
-                                                        Row(
-                                                          children: [
-                                                            Container(
-                                                              padding: const EdgeInsets
-                                                                  .symmetric(
-                                                                  horizontal: 5,
-                                                                  vertical: 1),
-                                                              decoration:
-                                                                  BoxDecoration(
-                                                                color: isDanger
-                                                                    ? palette
-                                                                        .dangerBg
-                                                                    : palette
-                                                                        .subtleFill,
-                                                                borderRadius:
-                                                                    BorderRadius
-                                                                        .circular(
-                                                                            4),
-                                                              ),
-                                                              child: Text(
-                                                                translate(
-                                                                    SessionCommandRegistry
-                                                                        .domainTitleKey(m
-                                                                            .descriptor
-                                                                            .domain)),
-                                                                style:
-                                                                    TextStyle(
-                                                                  color: isDanger
-                                                                      ? palette
-                                                                          .dangerFg
-                                                                      : palette
-                                                                          .mutedFg,
-                                                                  fontSize: 10,
-                                                                ),
-                                                              ),
-                                                            ),
-                                                            const SizedBox(
-                                                                width: 6),
-                                                            Expanded(
-                                                              child: Text(
-                                                                translate(m
-                                                                    .descriptor
-                                                                    .labelKey),
-                                                                maxLines: 1,
-                                                                overflow:
-                                                                    TextOverflow
-                                                                        .ellipsis,
-                                                                style:
-                                                                    TextStyle(
-                                                                  color: dis !=
-                                                                          null
-                                                                      ? palette
-                                                                          .mutedFg
-                                                                          .withOpacity(
-                                                                              0.6)
-                                                                      : (isDanger
-                                                                          ? palette
-                                                                              .dangerFg
-                                                                          : palette
-                                                                              .fg),
-                                                                  fontSize:
-                                                                      12.5,
-                                                                ),
-                                                              ),
-                                                            ),
-                                                          ],
-                                                        ),
-                                                        if (dis != null)
-                                                          Padding(
-                                                            padding:
-                                                                const EdgeInsets
-                                                                    .only(
-                                                                    top: 2),
-                                                            child: Text(
-                                                              dis.detailSuffix !=
-                                                                      null
-                                                                  ? '${translate(dis.reasonKey)} (${dis.detailSuffix})'
-                                                                  : translate(dis
-                                                                      .reasonKey),
-                                                              style: TextStyle(
-                                                                color: palette
-                                                                    .warningFg,
-                                                                fontSize: 10.5,
-                                                              ),
-                                                            ),
-                                                          ),
-                                                      ],
-                                                    ),
-                                                  ),
-                                                  if (m.valueSummary != null)
-                                                    Container(
-                                                      margin:
-                                                          const EdgeInsets.only(
-                                                              left: 6),
-                                                      padding: const EdgeInsets
-                                                          .symmetric(
-                                                          horizontal: 6,
-                                                          vertical: 2),
-                                                      decoration: BoxDecoration(
-                                                        color: palette.accent
-                                                            .withOpacity(0.16),
-                                                        borderRadius:
-                                                            BorderRadius
-                                                                .circular(4),
-                                                      ),
-                                                      child: Text(
-                                                        m.valueSummary!,
-                                                        style: TextStyle(
-                                                          color: palette.accent,
-                                                          fontSize: 10,
-                                                          fontWeight:
-                                                              FontWeight.w600,
-                                                        ),
-                                                      ),
-                                                    ),
-                                                  if (shortcut != null)
-                                                    Padding(
-                                                      padding:
-                                                          const EdgeInsets.only(
-                                                              left: 8),
-                                                      child: Text(
-                                                        shortcut,
-                                                        style: TextStyle(
-                                                          color:
-                                                              palette.mutedFg,
-                                                          fontSize: 10.5,
-                                                        ),
-                                                      ),
-                                                    ),
-                                                ],
-                                              ),
-                                            ),
-                                          );
-                                        },
-                                      ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
+                const SizedBox(height: 2),
+                Obx(() {
+                  final snap = store.snapshot.value;
+                  final live = snap.isRecording ||
+                      snap.voiceCallStatus == VoiceCallStatus.connected;
+                  return HudLiveTicker(
+                    active: live,
+                    builder: (context, now) => Text(
+                      SessionCommandRegistry.domainSummary(domain, snap,
+                          now: now),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: palette.mutedFg, fontSize: 12),
                     ),
-                  ),
-                ),
+                  );
+                }),
               ],
             ),
           ),
-        ),
-      );
-    });
+          if (onClose != null)
+            IconButton(
+              tooltip: translate('Close'),
+              iconSize: 15,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+              onPressed: onClose,
+              icon: Icon(Icons.close, color: palette.faintFg),
+            ),
+        ],
+      ),
+    );
   }
 }

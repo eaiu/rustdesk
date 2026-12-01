@@ -134,6 +134,11 @@ class SessionCapabilitySnapshot {
   final bool isFullscreen;
   final bool isHudPinned;
 
+  /// Wall-clock start of the current recording / connected voice call, used
+  /// for the live `mm:ss` timers on Tier 1 badges. Null when inactive.
+  final DateTime? recordingStartedAt;
+  final DateTime? voiceCallStartedAt;
+
   const SessionCapabilitySnapshot({
     this.peerId = '',
     this.connType = ConnType.defaultConn,
@@ -242,6 +247,8 @@ class SessionCapabilitySnapshot {
     this.unreadChatCount = 0,
     this.isFullscreen = false,
     this.isHudPinned = false,
+    this.recordingStartedAt,
+    this.voiceCallStartedAt,
   });
 
   bool get isDefaultConn => connType == ConnType.defaultConn;
@@ -341,6 +348,8 @@ class SessionCapabilitySnapshot {
     bool? isHudPinned,
     int? currentDisplay,
     int? displaysCount,
+    DateTime? recordingStartedAt,
+    DateTime? voiceCallStartedAt,
   }) {
     return SessionCapabilitySnapshot(
       peerId: peerId,
@@ -451,6 +460,8 @@ class SessionCapabilitySnapshot {
       unreadChatCount: unreadChatCount ?? this.unreadChatCount,
       isFullscreen: isFullscreen ?? this.isFullscreen,
       isHudPinned: isHudPinned ?? this.isHudPinned,
+      recordingStartedAt: recordingStartedAt ?? this.recordingStartedAt,
+      voiceCallStartedAt: voiceCallStartedAt ?? this.voiceCallStartedAt,
     );
   }
 }
@@ -487,7 +498,39 @@ class SessionCapabilityStore {
   bool _cachedCanAdjustWindow = false;
   bool _cachedVoiceCallSupported = !isWeb && !isIOS;
 
+  DateTime? _recordingStartedAt;
+  DateTime? _voiceCallStartedAt;
+
+  /// Most recently executed command IDs (newest first) for the Command
+  /// Palette "Recently used" section.
+  static const int kMaxRecentCommands = 5;
+  final RxList<String> recentCommandIds = <String>[].obs;
+
   SessionCapabilityStore(this.id);
+
+  void recordRecentCommand(String commandId) {
+    final next = <String>[
+      commandId,
+      ...recentCommandIds.where((e) => e != commandId),
+    ];
+    if (next.length > kMaxRecentCommands) {
+      next.removeRange(kMaxRecentCommands, next.length);
+    }
+    recentCommandIds.assignAll(next);
+  }
+
+  void _trackLiveTimers(bool isRecording, VoiceCallStatus voiceCallStatus) {
+    if (isRecording) {
+      _recordingStartedAt ??= DateTime.now();
+    } else {
+      _recordingStartedAt = null;
+    }
+    if (voiceCallStatus == VoiceCallStatus.connected) {
+      _voiceCallStartedAt ??= DateTime.now();
+    } else {
+      _voiceCallStartedAt = null;
+    }
+  }
 
   static SessionCapabilityStore obtain(String id) {
     return _stores.putIfAbsent(id, () => SessionCapabilityStore(id));
@@ -675,6 +718,9 @@ class SessionCapabilityStore {
                 sessionId.toString()));
 
     final currentDisplay = CurrentDisplayState.find(id).value;
+    final isRecording = ffi.recordingModel.start;
+    final voiceCallStatus = ffi.chatModel.voiceCallStatus.value;
+    _trackLiveTimers(isRecording, voiceCallStatus);
 
     snapshot.value = SessionCapabilitySnapshot(
       peerId: id,
@@ -764,8 +810,8 @@ class SessionCapabilityStore {
           sessionId: sessionId, arg: 'lock-after-session-end'),
       relativeMouseMode: ffi.inputModel.relativeMouseMode.value,
       relativeMouseSupported: ffi.inputModel.isRelativeMouseModeSupported,
-      isRecording: ffi.recordingModel.start,
-      voiceCallStatus: ffi.chatModel.voiceCallStatus.value,
+      isRecording: isRecording,
+      voiceCallStatus: voiceCallStatus,
       shortcutsPassThrough: ShortcutModel.isPassThrough(),
       showQualityMonitor: bind.sessionGetToggleOptionSync(
           sessionId: sessionId, arg: 'show-quality-monitor'),
@@ -796,6 +842,8 @@ class SessionCapabilityStore {
       unreadChatCount: ffi.chatModel.mobileUnreadSum.value,
       isFullscreen: stateGlobal.fullscreen.value,
       isHudPinned: isHudPinned ?? snapshot.value.isHudPinned,
+      recordingStartedAt: _recordingStartedAt,
+      voiceCallStartedAt: _voiceCallStartedAt,
     );
   }
 

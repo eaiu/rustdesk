@@ -21,6 +21,7 @@ import '../widgets/login.dart';
 import '../widgets/toolbar.dart';
 import '../../utils/multi_window_manager.dart';
 import 'capability_store.dart';
+import 'hud_feedback.dart';
 
 /// Mutually exclusive mental-model domains for the Canvas-First HUD.
 enum CommandDomain {
@@ -35,7 +36,17 @@ enum CommandDomain {
 }
 
 /// Host/Guest responsibility boundary for a session command.
-enum CommandBoundary { client, host, channel }
+///
+/// `client` = Local (only my view), `host` = Remote (acts on the peer),
+/// `channel` = bidirectional data flow between both ends.
+enum CommandBoundary {
+  client,
+  host,
+  channel;
+
+  static const local = client;
+  static const remote = host;
+}
 
 /// Progressive disclosure tier for a command.
 enum CommandTier { tier1, tier2, tier3 }
@@ -72,7 +83,13 @@ final class CommandDisabled extends CommandAvailability {
 }
 
 final class CommandHidden extends CommandAvailability {
-  const CommandHidden();
+  /// True when the peer (platform, version, or capability) can never support
+  /// the command, so the popover footer can count it as "hidden by remote".
+  final bool unsupportedByPeer;
+
+  const CommandHidden({this.unsupportedByPeer = false});
+
+  const CommandHidden.unsupported() : unsupportedByPeer = true;
 }
 
 /// Non-shortcut command IDs owned by the Single-Source Command Registry.
@@ -105,6 +122,7 @@ const kHudCommandMobileApps = 'hud_mobile_apps';
 const kHudCommandMobileVolUp = 'hud_mobile_vol_up';
 const kHudCommandMobileVolDown = 'hud_mobile_vol_down';
 const kHudCommandMobilePower = 'hud_mobile_power';
+const kHudCommandSwitchToFirstDisplay = 'hud_switch_to_first_display';
 
 /// Descriptor for one always-visible active session state badge.
 class ActiveStatusBadgeDescriptor {
@@ -117,6 +135,19 @@ class ActiveStatusBadgeDescriptor {
   final String exitCommandId;
   final bool clickThroughOnly;
 
+  /// Domain whose popover opens when the badge body is tapped.
+  final CommandDomain ownerDomain;
+
+  /// Whether exiting can be undone by re-running [exitCommandId]
+  /// (false for recording and voice call, which end irreversibly).
+  final bool reversible;
+
+  /// Start time for the live `mm:ss` timer (recording / connected call).
+  final DateTime? startedAt;
+
+  /// Translation key for the exit action shown in tooltips and undo toasts.
+  final String exitLabelKey;
+
   const ActiveStatusBadgeDescriptor({
     required this.id,
     required this.icon,
@@ -126,7 +157,24 @@ class ActiveStatusBadgeDescriptor {
     this.detail,
     this.pulse = false,
     this.clickThroughOnly = false,
+    this.ownerDomain = CommandDomain.control,
+    this.reversible = true,
+    this.startedAt,
+    this.exitLabelKey = 'Exit',
   });
+
+  bool get hasTimer => startedAt != null;
+}
+
+/// Formats an elapsed duration as `mm:ss` (or `h:mm:ss` past one hour).
+String formatHudElapsed(Duration d) {
+  final total = d.isNegative ? 0 : d.inSeconds;
+  final h = total ~/ 3600;
+  final m = (total % 3600) ~/ 60;
+  final sec = total % 60;
+  final mm = m.toString().padLeft(2, '0');
+  final ss = sec.toString().padLeft(2, '0');
+  return h > 0 ? '$h:$mm:$ss' : '$mm:$ss';
 }
 
 /// Computes the ordered list of active session mode badges that remain visible
@@ -137,13 +185,17 @@ List<ActiveStatusBadgeDescriptor> computeActiveStatusBadges(
   final badges = <ActiveStatusBadgeDescriptor>[];
 
   if (snap.isRecording) {
-    badges.add(const ActiveStatusBadgeDescriptor(
+    badges.add(ActiveStatusBadgeDescriptor(
       id: 'recording',
       icon: Icons.fiber_manual_record,
       labelKey: 'Recording',
       tone: ActiveBadgeTone.danger,
       pulse: true,
       exitCommandId: kShortcutActionToggleRecording,
+      ownerDomain: CommandDomain.tools,
+      reversible: false,
+      startedAt: snap.recordingStartedAt,
+      exitLabelKey: 'Stop session recording',
     ));
   }
 
@@ -162,6 +214,12 @@ List<ActiveStatusBadgeDescriptor> computeActiveStatusBadges(
           : ActiveBadgeTone.warning,
       pulse: snap.voiceCallStatus == VoiceCallStatus.waitingForResponse,
       exitCommandId: kShortcutActionToggleVoiceCall,
+      ownerDomain: CommandDomain.collab,
+      reversible: false,
+      startedAt: snap.voiceCallStatus == VoiceCallStatus.connected
+          ? snap.voiceCallStartedAt
+          : null,
+      exitLabelKey: 'Stop voice call',
     ));
   }
 
@@ -172,6 +230,9 @@ List<ActiveStatusBadgeDescriptor> computeActiveStatusBadges(
       labelKey: 'Privacy mode',
       tone: ActiveBadgeTone.privacy,
       exitCommandId: kHudCommandExitPrivacyMode,
+      ownerDomain: CommandDomain.security,
+      reversible: false,
+      exitLabelKey: 'Exit privacy mode',
     ));
   }
 
@@ -183,6 +244,7 @@ List<ActiveStatusBadgeDescriptor> computeActiveStatusBadges(
       tone: ActiveBadgeTone.accent,
       exitCommandId: kShortcutActionToggleRelativeMouseMode,
       clickThroughOnly: snap.isDesktopClient,
+      exitLabelKey: 'Exit relative mouse mode',
     ));
   }
 
@@ -193,6 +255,7 @@ List<ActiveStatusBadgeDescriptor> computeActiveStatusBadges(
       labelKey: 'View Mode',
       tone: ActiveBadgeTone.warning,
       exitCommandId: kShortcutActionToggleViewOnly,
+      exitLabelKey: 'Restore control',
     ));
   }
 
@@ -203,6 +266,7 @@ List<ActiveStatusBadgeDescriptor> computeActiveStatusBadges(
       labelKey: 'Block user input',
       tone: ActiveBadgeTone.warning,
       exitCommandId: kShortcutActionToggleBlockInput,
+      exitLabelKey: 'Unblock user input',
     ));
   }
 
@@ -213,6 +277,8 @@ List<ActiveStatusBadgeDescriptor> computeActiveStatusBadges(
       labelKey: 'Mute',
       tone: ActiveBadgeTone.neutral,
       exitCommandId: kShortcutActionToggleMute,
+      ownerDomain: CommandDomain.channels,
+      exitLabelKey: 'Unmute',
     ));
   }
 
@@ -223,6 +289,8 @@ List<ActiveStatusBadgeDescriptor> computeActiveStatusBadges(
       labelKey: 'Disable clipboard',
       tone: ActiveBadgeTone.neutral,
       exitCommandId: kShortcutActionToggleDisableClipboard,
+      ownerDomain: CommandDomain.channels,
+      exitLabelKey: 'Enable clipboard',
     ));
   }
 
@@ -233,6 +301,7 @@ List<ActiveStatusBadgeDescriptor> computeActiveStatusBadges(
       labelKey: 'Shortcuts pass-through',
       tone: ActiveBadgeTone.accent,
       exitCommandId: kHudCommandTogglePassThrough,
+      exitLabelKey: 'Turn off shortcuts pass-through',
     ));
   }
 
@@ -451,13 +520,13 @@ class SessionCommandRegistry {
     if (!snap.isDefaultConn) return const CommandHidden();
     final hasActive = snap.privacyModeActive.isNotEmpty;
     if (!snap.supportsPrivacyModeFeature && !hasActive) {
-      return const CommandHidden();
+      return const CommandHidden.unsupported();
     }
     if (!snap.keyboardEnabled && !hasActive) {
       return const CommandHidden();
     }
     if (snap.isPrivacyModeExplicitlyEmpty && !hasActive) {
-      return const CommandHidden();
+      return const CommandHidden.unsupported();
     }
     final implKey = _resolvePrivacyImplKey(
       snap,
@@ -487,19 +556,19 @@ class SessionCommandRegistry {
       case 'vp8':
         return snap.codecVp8Supported
             ? const CommandAvailable()
-            : const CommandHidden();
+            : const CommandHidden.unsupported();
       case 'av1':
         return snap.codecAv1Supported
             ? const CommandAvailable()
-            : const CommandHidden();
+            : const CommandHidden.unsupported();
       case 'h264':
         return snap.codecH264Supported
             ? const CommandAvailable()
-            : const CommandHidden();
+            : const CommandHidden.unsupported();
       case 'h265':
         return snap.codecH265Supported
             ? const CommandAvailable()
-            : const CommandHidden();
+            : const CommandHidden.unsupported();
       default:
         return const CommandAvailable();
     }
@@ -586,6 +655,18 @@ class SessionCommandRegistry {
           s.currentDisplay == kAllDisplayValue ? 'ON' : null,
     ),
     SessionCommandDescriptor(
+      id: kHudCommandSwitchToFirstDisplay,
+      domain: CommandDomain.display,
+      boundary: CommandBoundary.client,
+      tier: CommandTier.tier3,
+      icon: Icons.looks_one_outlined,
+      labelKey: 'Switch to the first display',
+      searchAliases: ['monitor 1', 'display 1', 'first', '显示器 1', 'xianshiqi'],
+      evaluate: (s) => (s.displaysCount > 1 && s.currentDisplay == kAllDisplayValue)
+          ? const CommandAvailable()
+          : const CommandHidden(),
+    ),
+    SessionCommandDescriptor(
       id: kShortcutActionViewModeOriginal,
       shortcutActionId: kShortcutActionViewModeOriginal,
       shortcutSubgroupKey: 'View Mode',
@@ -636,9 +717,18 @@ class SessionCommandRegistry {
       icon: Icons.aspect_ratio_outlined,
       labelKey: 'Adjust Window',
       searchAliases: ['window', 'resize', 'fit', '适应窗口'],
-      evaluate: (s) => (s.isDesktopClient && !s.isWebClient && s.canAdjustWindow)
-          ? const CommandAvailable()
-          : const CommandHidden(),
+      evaluate: (s) {
+        if (!s.isDesktopClient || s.isWebClient) return const CommandHidden();
+        if (s.isFullscreen) {
+          return const CommandDisabled(
+            'Unavailable in fullscreen',
+            quickFixCommandId: kShortcutActionToggleFullscreen,
+          );
+        }
+        return s.canAdjustWindow
+            ? const CommandAvailable()
+            : const CommandHidden();
+      },
     ),
     SessionCommandDescriptor(
       id: kHudCommandRotateScreen,
@@ -834,8 +924,9 @@ class SessionCommandRegistry {
       labelKey: 'Plug out all',
       searchAliases: ['virtual display', 'idd', 'plug out', '虚拟显示器'],
       evaluate: (s) {
-        if (!s.isDefaultConn || !s.supportsVirtualDisplay) {
-          return const CommandHidden();
+        if (!s.isDefaultConn) return const CommandHidden();
+        if (!s.supportsVirtualDisplay) {
+          return const CommandHidden.unsupported();
         }
         if (s.privacyModeActive.isNotEmpty) {
           return const CommandDisabled('Privacy mode');
@@ -914,7 +1005,10 @@ class SessionCommandRegistry {
           return const CommandHidden();
         }
         if (s.viewStyle == kRemoteViewStyleOriginal) {
-          return const CommandDisabled('Scale original');
+          return const CommandDisabled(
+            'Unavailable at original scale',
+            quickFixCommandId: kShortcutActionViewModeAdaptive,
+          );
         }
         return const CommandAvailable();
       },
@@ -941,8 +1035,22 @@ class SessionCommandRegistry {
       icon: Icons.palette_outlined,
       labelKey: 'True color (4:4:4)',
       searchAliases: ['444', '4:4:4', 'i444', 'color', '真彩'],
-      evaluate: (s) =>
-          s.supportsTrueColor ? const CommandAvailable() : const CommandHidden(),
+      evaluate: (s) {
+        if (s.supportsTrueColor) return const CommandAvailable();
+        if (versionCmp(s.peerVersion, '1.2.4') < 0) {
+          return const CommandHidden.unsupported();
+        }
+        if (s.activeCodecFormat == null || s.activeCodecFormat!.isEmpty) {
+          return const CommandHidden();
+        }
+        return CommandDisabled(
+          'Requires the AV1 or VP9 codec',
+          quickFixCommandId: s.codecAv1Supported
+              ? kShortcutActionCodecAv1
+              : kShortcutActionCodecVp9,
+          detailSuffix: s.activeCodecFormat,
+        );
+      },
       valueSummary: (s) => s.trueColor ? 'ON' : 'OFF',
     ),
     SessionCommandDescriptor(
@@ -1071,8 +1179,9 @@ class SessionCommandRegistry {
       labelKey: 'Block user input',
       searchAliases: ['block', 'lock input', 'remote keyboard', '禁用输入'],
       evaluate: (s) {
-        if (!s.isDefaultConn || s.peerPlatform != kPeerPlatformWindows) {
-          return const CommandHidden();
+        if (!s.isDefaultConn) return const CommandHidden();
+        if (s.peerPlatform != kPeerPlatformWindows) {
+          return const CommandHidden.unsupported();
         }
         if (!s.keyboardEnabled || !s.permBlockInput) {
           return const CommandDisabled('Disabled by remote permissions');
@@ -1277,16 +1386,21 @@ class SessionCommandRegistry {
       labelKey: 'Enable file copy and paste',
       searchAliases: ['file', 'clipboard', 'copy', 'paste', '文件复制'],
       evaluate: (s) {
-        if (!s.isDefaultConn ||
-            !s.isDesktopClient ||
-            !s.keyboardEnabled ||
-            !s.supportsFileClipboard) {
+        if (!s.isDefaultConn || !s.isDesktopClient || !s.keyboardEnabled) {
           return const CommandHidden();
         }
+        if (!s.supportsFileClipboard) return const CommandHidden.unsupported();
         if (!s.permFile) {
           return const CommandDisabled('Disabled by remote permissions');
         }
-        return _viewOnlyGate(s);
+        if (s.viewOnly) return _viewOnlyGate(s);
+        if (s.disableClipboard) {
+          return const CommandDisabled(
+            'Requires the clipboard channel',
+            quickFixCommandId: kShortcutActionToggleDisableClipboard,
+          );
+        }
+        return const CommandAvailable();
       },
       valueSummary: (s) => s.enableFileCopyPaste ? 'ON' : 'OFF',
     ),
@@ -1577,10 +1691,11 @@ class SessionCommandRegistry {
       labelKey: 'Insert Ctrl + Alt + Del',
       searchAliases: ['cad', 'ctrl alt del', 'sas', 'task manager', '任务管理器'],
       evaluate: (s) {
-        if (!s.isDefaultConn ||
-            !s.keyboardEnabled ||
-            !(s.peerPlatform == kPeerPlatformLinux || s.sasEnabled)) {
+        if (!s.isDefaultConn || !s.keyboardEnabled) {
           return const CommandHidden();
+        }
+        if (!(s.peerPlatform == kPeerPlatformLinux || s.sasEnabled)) {
+          return const CommandHidden.unsupported();
         }
         return _viewOnlyGate(s);
       },
@@ -1599,10 +1714,12 @@ class SessionCommandRegistry {
         if (!s.isDefaultConn ||
             !s.isDesktopClient ||
             !s.keyboardEnabled ||
-            s.peerPlatform == kPeerPlatformAndroid ||
-            versionCmp(s.peerVersion, '1.2.0') < 0 ||
             s.peerSessionsCount != 1) {
           return const CommandHidden();
+        }
+        if (s.peerPlatform == kPeerPlatformAndroid ||
+            versionCmp(s.peerVersion, '1.2.0') < 0) {
+          return const CommandHidden.unsupported();
         }
         return _viewOnlyGate(s);
       },
@@ -1618,11 +1735,11 @@ class SessionCommandRegistry {
       labelKey: 'Restart remote device',
       searchAliases: ['restart', 'reboot', 'power', '重启'],
       evaluate: (s) {
-        if (!s.isDefaultConn ||
-            !(s.peerPlatform == kPeerPlatformLinux ||
-                s.peerPlatform == kPeerPlatformWindows ||
-                s.peerPlatform == kPeerPlatformMacOS)) {
-          return const CommandHidden();
+        if (!s.isDefaultConn) return const CommandHidden();
+        if (!(s.peerPlatform == kPeerPlatformLinux ||
+            s.peerPlatform == kPeerPlatformWindows ||
+            s.peerPlatform == kPeerPlatformMacOS)) {
+          return const CommandHidden.unsupported();
         }
         if (!s.permRestart) {
           return const CommandDisabled('Disabled by remote permissions');
@@ -1728,6 +1845,198 @@ class SessionCommandRegistry {
 
   static SessionCommandDescriptor? byId(String id) => _byId[id];
 
+  /// Label for a one-click fix button next to a disabled reason.
+  static String quickFixLabelKey(String commandId) {
+    switch (commandId) {
+      case kShortcutActionToggleViewOnly:
+        return 'Restore control';
+      case kShortcutActionToggleDisableClipboard:
+        return 'Enable clipboard';
+      case kShortcutActionCodecAv1:
+        return 'Switch to AV1';
+      case kShortcutActionCodecVp9:
+        return 'Switch to VP9';
+      case kHudCommandSwitchToFirstDisplay:
+        return 'Switch to the first display';
+      case kShortcutActionToggleFullscreen:
+        return 'Exit fullscreen';
+      case kShortcutActionViewModeAdaptive:
+        return 'Scale adaptive';
+    }
+    return byId(commandId)?.labelKey ?? commandId;
+  }
+
+  /// Commands of [domain] that this peer can never support. Popovers show
+  /// their count in a footer so hidden items stay discoverable.
+  static List<SessionCommandDescriptor> unsupportedInDomain(
+    CommandDomain domain,
+    SessionCapabilitySnapshot snap,
+  ) {
+    final domains = domain == CommandDomain.security
+        ? const [CommandDomain.security, CommandDomain.danger]
+        : [domain];
+    return [
+      for (final d in descriptors)
+        if (domains.contains(d.domain))
+          if (d.evaluate(snap) case CommandHidden(unsupportedByPeer: true)) d,
+    ];
+  }
+
+  /// One-line "current value" summary shown in Tier 2 popover headers.
+  static String domainSummary(
+    CommandDomain domain,
+    SessionCapabilitySnapshot snap, {
+    DateTime? now,
+    String Function(String key)? translator,
+  }) {
+    final tr = translator ?? translate;
+    final at = now ?? DateTime.now();
+    final parts = <String>[];
+    switch (domain) {
+      case CommandDomain.display:
+        if (snap.displaysCount > 1) {
+          parts.add(snap.currentDisplay == kAllDisplayValue
+              ? tr('All monitors')
+              : '${tr('Monitor')} ${snap.currentDisplay + 1}');
+        }
+        parts.add(snap.viewStyle == kRemoteViewStyleCustom
+            ? '${snap.customScalePercent}%'
+            : tr(snap.viewStyle == kRemoteViewStyleOriginal
+                ? 'Scale original'
+                : 'Scale adaptive'));
+        parts.add(tr(snap.imageQuality == kRemoteImageQualityBest
+            ? 'Good image quality'
+            : snap.imageQuality == kRemoteImageQualityLow
+                ? 'Optimize reaction time'
+                : snap.imageQuality == kRemoteImageQualityCustom
+                    ? 'Custom'
+                    : 'Balanced'));
+        break;
+      case CommandDomain.control:
+        parts.add(tr(snap.viewOnly ? 'View Mode' : 'Full control'));
+        if (snap.relativeMouseMode) parts.add(tr('Relative mouse mode'));
+        if (snap.blockInput) parts.add(tr('Block user input'));
+        if (snap.isDesktopClient && snap.supportedKeyboardModes.isNotEmpty) {
+          parts.add(tr(snap.keyboardMode == kKeyLegacyMode
+              ? 'Legacy mode'
+              : snap.keyboardMode == kKeyTranslateMode
+                  ? 'Translate mode'
+                  : 'Map mode'));
+        }
+        break;
+      case CommandDomain.channels:
+        parts.add(tr(snap.muted ? 'Mute' : 'Audio'));
+        parts.add(tr(snap.viewOnly || snap.disableClipboard
+            ? 'Disable clipboard'
+            : 'Clipboard'));
+        break;
+      case CommandDomain.tools:
+        final rec = snap.recordingStartedAt;
+        if (snap.isRecording) {
+          parts.add(rec != null
+              ? '${tr('Recording')} ${formatHudElapsed(at.difference(rec))}'
+              : tr('Recording'));
+        } else {
+          parts.add(tr('Opens in a new window'));
+        }
+        break;
+      case CommandDomain.collab:
+        final call = snap.voiceCallStartedAt;
+        if (snap.voiceCallStatus == VoiceCallStatus.connected) {
+          parts.add(call != null
+              ? '${tr('Voice call')} ${formatHudElapsed(at.difference(call))}'
+              : tr('Voice call'));
+        } else if (snap.voiceCallStatus == VoiceCallStatus.waitingForResponse) {
+          parts.add(tr('Waiting'));
+        } else {
+          parts.add(tr('Text chat'));
+        }
+        if (snap.unreadChatCount > 0) parts.add('${snap.unreadChatCount}');
+        break;
+      case CommandDomain.security:
+      case CommandDomain.danger:
+        parts.add(tr(snap.privacyModeActive.isNotEmpty
+            ? 'Privacy mode'
+            : 'Danger zone'));
+        if (snap.lockAfterSessionEnd) parts.add(tr('Lock after session end'));
+        break;
+      case CommandDomain.hudChrome:
+        parts.add(tr('More'));
+        break;
+    }
+    return parts.join(' · ');
+  }
+
+  /// Extra search terms (pinyin, initials, common synonyms) merged into
+  /// [search] without repeating them in every descriptor.
+  static const Map<String, List<String>> _pinyinAliases = {
+    kShortcutActionToggleMute: ['jingyin', 'jy', 'yinpin', 'shengyin'],
+    kShortcutActionToggleViewOnly: ['jinchakan', 'zhidu', 'jck', 'chakan'],
+    kShortcutActionToggleBlockInput: ['jinyongshuru', 'jysr', 'suoding'],
+    kShortcutActionToggleRelativeMouseMode: ['xiangduishubiao', 'xdsb', 'youxi'],
+    kShortcutActionToggleDisableClipboard: ['jianqieban', 'jqb', 'fuzhi', 'zhantie'],
+    kShortcutActionToggleEnableFileCopyPaste: ['wenjianfuzhi', 'wjfz'],
+    kShortcutActionSendClipboardKeystrokes: ['anjianshuru', 'zhantie'],
+    kShortcutActionToggleRecording: ['luping', 'lp', 'luzhi'],
+    kShortcutActionScreenshot: ['jietu', 'jt', 'jieping'],
+    kShortcutActionToggleVoiceCall: ['yuyin', 'tonghua', 'yyth'],
+    kShortcutActionToggleChat: ['liaotian', 'lt', 'xiaoxi'],
+    kShortcutActionPrivacyMode1: ['yinsi', 'heiping', 'ys'],
+    kShortcutActionPrivacyMode2: ['yinsi', 'heiping', 'xuni', 'ys'],
+    kHudCommandExitPrivacyMode: ['yinsi', 'tuichu'],
+    kShortcutActionInsertLock: ['suoping', 'sp', 'suoding'],
+    kShortcutActionSendCtrlAltDel: ['anquan', 'renwuguanliqi'],
+    kShortcutActionSwitchSides: ['jiaohuan', 'kongzhiquan', 'jhkzq'],
+    kShortcutActionRestartRemote: ['chongqi', 'cq', 'reboot'],
+    kHudCommandDisconnect: ['duankai', 'dk', 'jieshu', 'guanbi'],
+    kShortcutActionSwitchDisplayNext: ['xianshiqi', 'xiayige', 'qiehuan'],
+    kShortcutActionSwitchDisplayPrev: ['xianshiqi', 'shangyige', 'qiehuan'],
+    kShortcutActionSwitchDisplayAll: ['quanbu', 'xianshiqi', 'hebing'],
+    kShortcutActionViewModeOriginal: ['yuanshi', 'suofang', 'bili'],
+    kShortcutActionViewModeAdaptive: ['zishiying', 'suofang', 'zsy'],
+    kShortcutActionViewModeCustom: ['zidingyi', 'suofang', 'bili'],
+    kShortcutActionImageQualityBest: ['huazhi', 'gaoqing', 'hz'],
+    kShortcutActionImageQualityBalanced: ['huazhi', 'junheng'],
+    kShortcutActionImageQualityLow: ['yanchi', 'liuchang', 'diyanchi'],
+    kShortcutActionToggleTrueColor: ['zhencai', 'secai'],
+    kShortcutActionToggleQualityMonitor: ['zhiliang', 'jiankong', 'yaoce'],
+    kShortcutActionToggleShowRemoteCursor: ['guangbiao', 'yuancheng'],
+    kShortcutActionToggleFollowRemoteCursor: ['gensui', 'guangbiao'],
+    kShortcutActionToggleFollowRemoteWindow: ['gensui', 'chuangkou'],
+    kShortcutActionToggleZoomCursor: ['guangbiao', 'suofang'],
+    kShortcutActionToggleSwapCtrlCmd: ['jiaohuan', 'ctrl', 'cmd'],
+    kShortcutActionToggleReverseMouseWheel: ['gunlun', 'fanzhuan'],
+    kShortcutActionToggleSwapLeftRightMouse: ['zuoyoujian', 'jiaohuan'],
+    kShortcutActionToggleLockAfterSessionEnd: ['suoding', 'jieshu'],
+    kShortcutActionToggleFullscreen: ['quanping', 'qp'],
+    kShortcutActionPinToolbar: ['guding', 'gongjulan'],
+    kShortcutActionToggleToolbar: ['yincang', 'gongjulan'],
+    kHudCommandOpenFileTransfer: ['wenjianchuanshu', 'wjcs'],
+    kHudCommandOpenTerminal: ['zhongduan', 'zd', 'mingling'],
+    kHudCommandOpenTcpTunneling: ['suidao', 'duankou', 'zhuanfa'],
+    kHudCommandOpenViewCamera: ['shexiangtou', 'sxt'],
+    kHudCommandOpenNote: ['beizhu', 'bz'],
+    kHudCommandCopyFingerprint: ['zhiwen', 'zw'],
+    kHudCommandRequestElevation: ['tiquan', 'guanliyuan'],
+    kHudCommandOsPassword: ['mima', 'denglu'],
+    kHudCommandAdjustWindow: ['tiaozheng', 'chuangkou'],
+  };
+
+  static List<String> aliasesFor(SessionCommandDescriptor d) => [
+        ...d.searchAliases,
+        ...?_pinyinAliases[d.id],
+      ];
+
+  static int _matchScore(String q, String label, String key, String hay) {
+    final l = label.toLowerCase();
+    final k = key.toLowerCase();
+    if (l.startsWith(q)) return 0;
+    if (l.contains(q)) return 1;
+    if (k.startsWith(q)) return 2;
+    if (k.contains(q)) return 3;
+    return 4;
+  }
+
   /// Generates the canonical shortcut settings groups directly from this
   /// Single-Source Registry so settings, hints, palette, and HUD never drift.
   static List<KeyboardShortcutActionGroup> buildShortcutActionGroups() {
@@ -1793,24 +2102,29 @@ class SessionCommandRegistry {
   }) {
     final tr = translator ?? translate;
     final q = query.trim().toLowerCase();
-    final availableMatches = <CommandSearchMatch>[];
-    final disabledMatches = <CommandSearchMatch>[];
+    final tokens =
+        q.split(RegExp(r'\s+')).where((t) => t.isNotEmpty).toList();
+    final availableMatches = <(int, int, CommandSearchMatch)>[];
+    final disabledMatches = <(int, int, CommandSearchMatch)>[];
 
+    var order = 0;
     for (final d in descriptors) {
       final availability = d.evaluate(snap);
       if (availability is CommandHidden) continue;
 
       final label = tr(d.labelKey);
-      final domainLabel = tr(domainTitleKey(d.domain));
-      if (q.isNotEmpty) {
+      var score = 0;
+      if (tokens.isNotEmpty) {
+        final domainLabel = tr(domainTitleKey(d.domain));
         final haystack = [
           label,
           d.labelKey,
           domainLabel,
           d.id,
-          ...d.searchAliases,
+          ...aliasesFor(d),
         ].join(' ').toLowerCase();
-        if (!haystack.contains(q)) continue;
+        if (!tokens.every(haystack.contains)) continue;
+        score = _matchScore(q, label, d.labelKey, haystack);
       }
 
       final match = CommandSearchMatch(
@@ -1818,14 +2132,25 @@ class SessionCommandRegistry {
         availability: availability,
         valueSummary: d.valueSummary?.call(snap),
       );
+      final entry = (score, order++, match);
       if (availability is CommandAvailable) {
-        availableMatches.add(match);
+        availableMatches.add(entry);
       } else {
-        disabledMatches.add(match);
+        disabledMatches.add(entry);
       }
     }
 
-    return [...availableMatches, ...disabledMatches];
+    int cmp((int, int, CommandSearchMatch) a, (int, int, CommandSearchMatch) b) {
+      final byScore = a.$1.compareTo(b.$1);
+      return byScore != 0 ? byScore : a.$2.compareTo(b.$2);
+    }
+
+    availableMatches.sort(cmp);
+    disabledMatches.sort(cmp);
+    return [
+      for (final e in availableMatches) e.$3,
+      for (final e in disabledMatches) e.$3,
+    ];
   }
 
   /// Executes any registered session command, updating [SessionCapabilityStore]
@@ -1842,6 +2167,21 @@ class SessionCommandRegistry {
     final sessionId = ffi.sessionId;
     final id = ctx.id;
     final store = ctx.store;
+    if (!ctx.fromShortcut && _byId.containsKey(commandId)) {
+      store.recordRecentCommand(commandId);
+    }
+
+    Future<bool> confirmDanger() async {
+      final spec = HudDangerConfirmSpec.forCommand(
+        commandId,
+        store.snapshot.value,
+        peerLabel: pi.hostname.isNotEmpty
+            ? '${pi.username}@${pi.hostname} ($id)'
+            : id,
+      );
+      if (spec == null) return true;
+      return showHudDangerConfirmDialog(ffi.dialogManager, spec);
+    }
 
     void openDisplay(int display, {bool updateCursorPos = true}) {
       if (isDesktop &&
@@ -2019,6 +2359,13 @@ class SessionCommandRegistry {
         break;
       case kShortcutActionViewModeCustom:
         await setViewStyle(kRemoteViewStyleCustom);
+        break;
+      case kHudCommandSwitchToFirstDisplay:
+        if (pi.displays.length <= 1 || pi.currentDisplay != kAllDisplayValue) {
+          return;
+        }
+        openDisplay(0, updateCursorPos: isMobile);
+        store.applyOptimistic((s) => s.copyWith(currentDisplay: 0));
         break;
       case kHudCommandAdjustWindow:
         ctx.onDismissSurface?.call();
@@ -2530,10 +2877,8 @@ class SessionCommandRegistry {
           return;
         }
         ctx.onDismissSurface?.call();
-        if (ctx.fromShortcut) {
+        if (ctx.fromShortcut || await confirmDanger()) {
           bind.sessionLockScreen(sessionId: sessionId);
-        } else {
-          await showConfirmLockScreenDialog(sessionId, ffi.dialogManager);
         }
         break;
       case kShortcutActionSendCtrlAltDel:
@@ -2544,7 +2889,9 @@ class SessionCommandRegistry {
           return;
         }
         ctx.onDismissSurface?.call();
-        bind.sessionCtrlAltDel(sessionId: sessionId);
+        if (ctx.fromShortcut || await confirmDanger()) {
+          bind.sessionCtrlAltDel(sessionId: sessionId);
+        }
         break;
       case kShortcutActionSwitchSides:
         if (ffi.connType != ConnType.defaultConn ||
@@ -2558,7 +2905,10 @@ class SessionCommandRegistry {
           return;
         }
         ctx.onDismissSurface?.call();
-        showConfirmSwitchSidesDialog(sessionId, id, ffi.dialogManager);
+        if (await confirmDanger()) {
+          await bind.sessionSwitchSides(sessionId: sessionId);
+          closeConnection(id: id);
+        }
         break;
       case kShortcutActionRestartRemote:
         if (ffi.connType != ConnType.defaultConn ||
@@ -2569,13 +2919,16 @@ class SessionCommandRegistry {
           return;
         }
         ctx.onDismissSurface?.call();
-        showRestartRemoteDevice(pi, id, sessionId, ffi.dialogManager);
+        if (await confirmDanger()) {
+          bind.sessionRestartRemoteDevice(sessionId: sessionId);
+        }
         break;
       case kHudCommandDisconnect:
         ctx.onDismissSurface?.call();
         if (isMobile) {
           clientClose(sessionId, ffi);
         } else {
+          if (!ctx.fromShortcut && !await confirmDanger()) return;
           if (await showConnEndAuditDialogCloseCanceled(ffi: ffi)) {
             return;
           }
