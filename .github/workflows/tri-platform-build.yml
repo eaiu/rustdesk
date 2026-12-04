@@ -337,6 +337,7 @@ jobs:
         run: |
           security default-keychain -s rustdesk.keychain
           security find-identity -v
+          security find-identity
 
       - name: Import notarization key
         if: env.MACOS_P12_BASE64 != '' && env.MACOS_NOTARIZE_JSON != ''
@@ -521,7 +522,10 @@ jobs:
       - name: Codesign app, create signed DMG, and notarize
         if: env.MACOS_P12_BASE64 != ''
         shell: bash
+        env:
+          MACOS_CODESIGN_IDENTITY: ${{ secrets.MACOS_CODESIGN_IDENTITY }}
         run: |
+          set -euo pipefail
           CREATE_DMG="$(command -v create-dmg)"
           CREATE_DMG="$(readlink -f "$CREATE_DMG")"
           sed -i -e 's/MAXIMUM_UNMOUNTING_ATTEMPTS=3/MAXIMUM_UNMOUNTING_ATTEMPTS=7/' "$CREATE_DMG"
@@ -530,18 +534,81 @@ jobs:
           security unlock-keychain -p "${{ secrets.MACOS_P12_PASSWORD }}" rustdesk.keychain
           rm -rf *.dmg || true
 
-          # MACOS_CODESIGN_IDENTITY may include its own quoting like upstream flutter-build.yml.
-          bash ./.github/scripts/sign-macos-app.sh \
-            ./flutter/build/macos/Build/Products/Release/RustDesk.app \
-            ${{ secrets.MACOS_CODESIGN_IDENTITY }} \
-            ./flutter/macos/Runner/Release.entitlements
+          # Normalize optional surrounding quotes (upstream flutter-build.yml sometimes wraps identity in quotes).
+          IDENTITY="${MACOS_CODESIGN_IDENTITY#\"}"
+          IDENTITY="${IDENTITY%\"}"
+          APP_PATH="./flutter/build/macos/Build/Products/Release/RustDesk.app"
+          ENTITLEMENTS="./flutter/macos/Runner/Release.entitlements"
+          DMG_PATH="rustdesk-${{ env.VERSION }}-aarch64.dmg"
 
-          create-dmg --icon "RustDesk.app" 200 190 --hide-extension "RustDesk.app" --window-size 800 400 --app-drop-link 600 185 "rustdesk-${{ env.VERSION }}-aarch64.dmg" ./flutter/build/macos/Build/Products/Release/RustDesk.app
-          codesign --force --options runtime -s ${{ secrets.MACOS_CODESIGN_IDENTITY }} --deep --strict "rustdesk-${{ env.VERSION }}-aarch64.dmg" -vvv
-          if [ -n "${MACOS_NOTARIZE_JSON:-}" ]; then
-            rcodesign notary-submit --api-key-path "${{ github.workspace }}/rustdesk.json" --staple "rustdesk-${{ env.VERSION }}-aarch64.dmg"
+          # Detect self-signed certificates (subject == issuer). Self-signed certs have no TeamIdentifier,
+          # so enabling Hardened Runtime (`--options runtime`) causes dyld Library Validation SIGABRT when
+          # loading FlutterMacOS.framework; they also cannot use Apple's TSA (`--timestamp`).
+          cert_pem="$(security find-certificate -c "$IDENTITY" -p rustdesk.keychain 2>/dev/null || security find-certificate -c "$IDENTITY" -p 2>/dev/null || true)"
+          is_self_signed=false
+          if [ -n "$cert_pem" ]; then
+            subj="$(printf '%s\n' "$cert_pem" | openssl x509 -noout -subject | sed 's/^subject=//')"
+            iss="$(printf '%s\n' "$cert_pem" | openssl x509 -noout -issuer | sed 's/^issuer=//')"
+            if [ -n "$subj" ] && [ "$subj" = "$iss" ]; then
+              is_self_signed=true
+            fi
           fi
-          ls -lh "rustdesk-${{ env.VERSION }}-aarch64.dmg"
+
+          if [ "$is_self_signed" = "true" ]; then
+            echo "Detected self-signed certificate (${IDENTITY}); signing without hardened runtime or Apple timestamp."
+            sign_args=(--keychain rustdesk.keychain --force --timestamp=none --sign "$IDENTITY")
+
+            frameworks_path="$APP_PATH/Contents/Frameworks"
+            if [ -d "$frameworks_path" ]; then
+              while IFS= read -r -d '' code; do
+                if file -b "$code" | grep -q 'Mach-O'; then
+                  codesign "${sign_args[@]}" "$code"
+                fi
+              done < <(find "$frameworks_path" -type f -print0)
+
+              while IFS= read -r -d '' framework; do
+                codesign "${sign_args[@]}" "$framework"
+              done < <(find "$frameworks_path" -depth -type d -name '*.framework' -print0)
+            fi
+
+            service_path="$APP_PATH/Contents/MacOS/service"
+            if [ -f "$service_path" ]; then
+              codesign "${sign_args[@]}" "$service_path"
+            fi
+
+            codesign "${sign_args[@]}" --generate-entitlement-der \
+              --entitlements "$ENTITLEMENTS" "$APP_PATH"
+            codesign --verify --deep --strict --verbose=2 "$APP_PATH"
+
+            actual_entitlements="$(codesign -d --entitlements :- "$APP_PATH" 2>/dev/null)"
+            audio_input="$(plutil -extract 'com\.apple\.security\.device\.audio-input' raw - <<<"$actual_entitlements")"
+            if [ "$audio_input" != "true" ]; then
+              echo "Missing com.apple.security.device.audio-input entitlement" >&2
+              exit 1
+            fi
+
+            dr_output="$(codesign -dr - "$APP_PATH" 2>&1)"
+            echo "$dr_output"
+            if ! grep -q 'certificate leaf = H"' <<<"$dr_output"; then
+              echo "Expected stable certificate-leaf designated requirement for TCC persistence" >&2
+              exit 1
+            fi
+
+            create-dmg --icon "RustDesk.app" 200 190 --hide-extension "RustDesk.app" --window-size 800 400 --app-drop-link 600 185 "$DMG_PATH" "$APP_PATH"
+            codesign --keychain rustdesk.keychain --force --timestamp=none -s "$IDENTITY" "$DMG_PATH" -vvv
+          else
+            bash ./.github/scripts/sign-macos-app.sh \
+              "$APP_PATH" \
+              "$IDENTITY" \
+              "$ENTITLEMENTS"
+
+            create-dmg --icon "RustDesk.app" 200 190 --hide-extension "RustDesk.app" --window-size 800 400 --app-drop-link 600 185 "$DMG_PATH" "$APP_PATH"
+            codesign --force --options runtime -s "$IDENTITY" --deep --strict "$DMG_PATH" -vvv
+            if [ -n "${MACOS_NOTARIZE_JSON:-}" ]; then
+              rcodesign notary-submit --api-key-path "${{ github.workspace }}/rustdesk.json" --staple "$DMG_PATH"
+            fi
+          fi
+          ls -lh "$DMG_PATH"
 
       - name: Upload macOS artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
