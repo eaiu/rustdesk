@@ -3455,7 +3455,7 @@ impl Connection {
                         };
 
                         if let Some(key) = key {
-                            if is_press {
+                            if me.down && !me.press {
                                 self.pressed_modifiers.insert(key);
                             } else {
                                 self.pressed_modifiers.remove(&key);
@@ -5882,10 +5882,20 @@ impl Connection {
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn release_pressed_modifiers(&mut self) {
-        for modifier in self.pressed_modifiers.iter() {
-            rdev::simulate(&rdev::EventType::KeyRelease(*modifier)).ok();
+        #[cfg(target_os = "macos")]
+        {
+            if !self.pressed_modifiers.is_empty() {
+                self.pressed_modifiers.clear();
+                release_all_on_disconnect();
+            }
         }
-        self.pressed_modifiers.clear();
+        #[cfg(not(target_os = "macos"))]
+        {
+            for modifier in self.pressed_modifiers.iter() {
+                rdev::simulate(&rdev::EventType::KeyRelease(*modifier)).ok();
+            }
+            self.pressed_modifiers.clear();
+        }
     }
 
     fn get_auto_disconenct_timer() -> Option<(Instant, u64)> {

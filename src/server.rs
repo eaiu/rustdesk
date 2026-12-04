@@ -56,6 +56,11 @@ pub mod rdp_input;
 pub mod dbus;
 #[cfg(not(target_os = "android"))]
 pub mod input_service;
+#[cfg(any(
+    target_os = "macos",
+    all(test, not(any(target_os = "android", target_os = "ios")))
+))]
+pub(crate) mod macos_input;
 } else {
 mod clipboard_service {
 pub const NAME: &'static str = "";

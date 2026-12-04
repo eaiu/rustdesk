@@ -2,8 +2,12 @@
 use arboard::{ClipboardData, ClipboardFormat};
 #[cfg(target_os = "linux")]
 use arboard::{LinuxClipboardKind, SetExtLinux};
-use hbb_common::{bail, log, ResultType};
 use base::message_proto::*;
+use hbb_common::{bail, log, ResultType};
+#[cfg(not(target_os = "android"))]
+use sha2::{Digest, Sha256};
+#[cfg(not(target_os = "android"))]
+use std::{sync::Condvar, time::Instant};
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
@@ -32,6 +36,260 @@ const RUSTDESK_CLIPBOARD_OWNER_FORMAT: &'static str = "dyn.com.rustdesk.owner";
 const CLIPBOARD_FORMAT_EXCEL_XML_SPREADSHEET: &'static str = "XML Spreadsheet";
 
 #[cfg(not(target_os = "android"))]
+const REMOTE_TEXT_DOWNGRADE_COOLDOWN: Duration = Duration::from_millis(1500);
+
+#[cfg(not(target_os = "android"))]
+#[derive(Default)]
+struct SideDigestState {
+    last_synced_hash: Option<[u8; 32]>,
+    last_remote_text: Option<([u8; 32], Instant)>,
+}
+
+#[cfg(not(target_os = "android"))]
+#[derive(Default)]
+struct ClipboardDedupState {
+    host: SideDigestState,
+    client: SideDigestState,
+}
+
+#[cfg(not(target_os = "android"))]
+impl ClipboardDedupState {
+    fn side_mut(&mut self, side: ClipboardSide) -> &mut SideDigestState {
+        match side {
+            ClipboardSide::Host => &mut self.host,
+            ClipboardSide::Client => &mut self.client,
+        }
+    }
+
+    fn record_remote_write(
+        &mut self,
+        side: ClipboardSide,
+        full_hash: Option<[u8; 32]>,
+        text_hash: Option<[u8; 32]>,
+        now: Instant,
+    ) {
+        let slot = self.side_mut(side);
+        if full_hash.is_some() {
+            slot.last_synced_hash = full_hash;
+        }
+        slot.last_remote_text = text_hash.map(|h| (h, now));
+    }
+
+    fn should_skip_and_update(
+        &mut self,
+        side: ClipboardSide,
+        data: &[ClipboardData],
+        force: bool,
+        now: Instant,
+    ) -> bool {
+        let full_hash = fingerprint_clipboard_data(data);
+        let slot = self.side_mut(side);
+        if !force {
+            if full_hash.is_some() && full_hash == slot.last_synced_hash {
+                return true;
+            }
+            if let Some(text_hash) = single_plain_text_hash(data) {
+                if let Some((last_text_hash, written_at)) = slot.last_remote_text {
+                    if last_text_hash == text_hash
+                        && now.saturating_duration_since(written_at)
+                            <= REMOTE_TEXT_DOWNGRADE_COOLDOWN
+                    {
+                        slot.last_synced_hash = full_hash;
+                        return true;
+                    }
+                }
+            }
+        }
+        if full_hash.is_some() {
+            slot.last_synced_hash = full_hash;
+        }
+        false
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+#[derive(Default)]
+struct ClipboardWriterSlot {
+    host: Option<Vec<Clipboard>>,
+    client: Option<Vec<Clipboard>>,
+}
+
+#[cfg(not(target_os = "android"))]
+impl ClipboardWriterSlot {
+    fn push(&mut self, side: ClipboardSide, items: Vec<Clipboard>) {
+        match side {
+            ClipboardSide::Host => self.host = Some(items),
+            ClipboardSide::Client => self.client = Some(items),
+        }
+    }
+
+    fn take_next(&mut self) -> Option<(ClipboardSide, Vec<Clipboard>)> {
+        if let Some(items) = self.host.take() {
+            return Some((ClipboardSide::Host, items));
+        }
+        self.client
+            .take()
+            .map(|items| (ClipboardSide::Client, items))
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+struct SerialClipboardWriter {
+    queue: Arc<(Mutex<ClipboardWriterSlot>, Condvar)>,
+}
+
+#[cfg(not(target_os = "android"))]
+impl SerialClipboardWriter {
+    fn new() -> Self {
+        let queue = Arc::new((Mutex::new(ClipboardWriterSlot::default()), Condvar::new()));
+        let worker_queue = Arc::clone(&queue);
+        if let Err(err) = std::thread::Builder::new()
+            .name("clipboard-writer".to_owned())
+            .spawn(move || loop {
+                let next = {
+                    let (lock, cvar) = &*worker_queue;
+                    let mut guard = match lock.lock() {
+                        Ok(g) => g,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                    loop {
+                        if let Some(task) = guard.take_next() {
+                            break task;
+                        }
+                        guard = match cvar.wait(guard) {
+                            Ok(g) => g,
+                            Err(poisoned) => poisoned.into_inner(),
+                        };
+                    }
+                };
+                update_clipboard_(next.1, next.0);
+            })
+        {
+            log::error!("Failed to spawn clipboard-writer thread: {}", err);
+        }
+        Self { queue }
+    }
+
+    fn enqueue(&self, side: ClipboardSide, items: Vec<Clipboard>) {
+        let (lock, cvar) = &*self.queue;
+        let mut guard = match lock.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.push(side, items);
+        cvar.notify_one();
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+fn hash_bytes(tag: u8, sub_key: &str, payload: &[u8]) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update([tag]);
+    hasher.update((sub_key.len() as u64).to_le_bytes());
+    hasher.update(sub_key.as_bytes());
+    hasher.update((payload.len() as u64).to_le_bytes());
+    hasher.update(payload);
+    hasher.finalize().into()
+}
+
+#[cfg(not(target_os = "android"))]
+fn extract_plain_text_hash(data: &[ClipboardData]) -> Option<[u8; 32]> {
+    data.iter().find_map(|item| match item {
+        ClipboardData::Text(text) if !text.is_empty() => Some(hash_bytes(1, "", text.as_bytes())),
+        _ => None,
+    })
+}
+
+#[cfg(not(target_os = "android"))]
+fn single_plain_text_hash(data: &[ClipboardData]) -> Option<[u8; 32]> {
+    let mut found = None;
+    for item in data {
+        match item {
+            ClipboardData::None | ClipboardData::Unsupported => continue,
+            ClipboardData::Special((name, _)) if name == RUSTDESK_CLIPBOARD_OWNER_FORMAT => {
+                continue;
+            }
+            ClipboardData::Text(text) if text.is_empty() => continue,
+            ClipboardData::Text(text) => {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(hash_bytes(1, "", text.as_bytes()));
+            }
+            _ => return None,
+        }
+    }
+    found
+}
+
+#[cfg(not(target_os = "android"))]
+fn fingerprint_clipboard_data(data: &[ClipboardData]) -> Option<[u8; 32]> {
+    let mut entries: Vec<(u8, String, [u8; 32])> = Vec::new();
+    for item in data {
+        match item {
+            ClipboardData::None | ClipboardData::Unsupported => continue,
+            ClipboardData::Text(text) => {
+                if text.is_empty() {
+                    continue;
+                }
+                entries.push((1, String::new(), hash_bytes(1, "", text.as_bytes())));
+            }
+            ClipboardData::Html(html) => {
+                entries.push((2, String::new(), hash_bytes(2, "", html.as_bytes())));
+            }
+            ClipboardData::Rtf(rtf) => {
+                entries.push((3, String::new(), hash_bytes(3, "", rtf.as_bytes())));
+            }
+            ClipboardData::Image(img) => match img {
+                arboard::ImageData::Rgba(rgba) => {
+                    let mut hasher = Sha256::new();
+                    hasher.update([4]);
+                    hasher.update((rgba.width as u64).to_le_bytes());
+                    hasher.update((rgba.height as u64).to_le_bytes());
+                    hasher.update((rgba.bytes.len() as u64).to_le_bytes());
+                    hasher.update(rgba.bytes.as_ref());
+                    entries.push((4, String::new(), hasher.finalize().into()));
+                }
+                arboard::ImageData::Png(png) => {
+                    entries.push((5, String::new(), hash_bytes(5, "", png.as_ref())));
+                }
+                arboard::ImageData::Svg(svg) => {
+                    entries.push((6, String::new(), hash_bytes(6, "", svg.as_bytes())));
+                }
+            },
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            ClipboardData::FileUrl(urls) => {
+                let mut hasher = Sha256::new();
+                hasher.update([7]);
+                for url in urls {
+                    hasher.update((url.len() as u64).to_le_bytes());
+                    hasher.update(url.as_bytes());
+                }
+                entries.push((7, String::new(), hasher.finalize().into()));
+            }
+            ClipboardData::Special((name, bytes)) => {
+                if name == RUSTDESK_CLIPBOARD_OWNER_FORMAT {
+                    continue;
+                }
+                entries.push((8, name.clone(), hash_bytes(8, name, bytes)));
+            }
+        }
+    }
+    if entries.is_empty() {
+        return None;
+    }
+    entries.sort();
+    let mut combined = Sha256::new();
+    for (tag, sub_key, digest) in entries {
+        combined.update([tag]);
+        combined.update((sub_key.len() as u64).to_le_bytes());
+        combined.update(sub_key.as_bytes());
+        combined.update(digest);
+    }
+    Some(combined.finalize().into())
+}
+
+#[cfg(not(target_os = "android"))]
 lazy_static::lazy_static! {
     static ref ARBOARD_MTX: Arc<Mutex<()>> = Arc::new(Mutex::new(()));
     // For updating in server and getting content in cm.
@@ -39,6 +297,9 @@ lazy_static::lazy_static! {
     // The clipboard content is owned by the server and passed to the clients when requested.
     // Plain text is the only exception, it does not require the server to be present.
     static ref CLIPBOARD_CTX: Arc<Mutex<Option<ClipboardContext>>> = Arc::new(Mutex::new(None));
+    static ref CLIPBOARD_DEDUP_STATE: Mutex<ClipboardDedupState> =
+        Mutex::new(ClipboardDedupState::default());
+    static ref CLIPBOARD_WRITER: SerialClipboardWriter = SerialClipboardWriter::new();
 }
 
 #[cfg(not(target_os = "android"))]
@@ -270,8 +531,10 @@ fn do_update_clipboard_(mut to_update_data: Vec<ClipboardData>, side: ClipboardS
         }
     }
     if let Some(ctx) = ctx.as_mut() {
+        let input_hash = fingerprint_clipboard_data(&to_update_data);
+        let input_text_hash = extract_plain_text_hash(&to_update_data);
         to_update_data = append_owner_marker(to_update_data, side);
-        if let Err(e) = ctx.set(&to_update_data) {
+        if let Err(e) = ctx.set_and_record(&to_update_data, side, input_hash, input_text_hash) {
             log::debug!("Failed to set clipboard: {}", e);
         } else {
             log::debug!("{} updated on {}", CLIPBOARD_NAME, side);
@@ -310,9 +573,7 @@ pub fn set_text_clipboard_with_owner_sync(text: &str, side: ClipboardSide) -> Re
 
 #[cfg(not(target_os = "android"))]
 pub fn update_clipboard(multi_clipboards: Vec<Clipboard>, side: ClipboardSide) {
-    std::thread::spawn(move || {
-        update_clipboard_(multi_clipboards, side);
-    });
+    CLIPBOARD_WRITER.enqueue(side, multi_clipboards);
 }
 
 #[cfg(not(target_os = "android"))]
@@ -390,7 +651,8 @@ impl ClipboardContext {
     }
 
     pub fn get(&mut self, side: ClipboardSide, force: bool) -> ResultType<Vec<ClipboardData>> {
-        let data = self.get_formats_filter(SUPPORTED_FORMATS, side, force)?;
+        let _lock = ARBOARD_MTX.lock().unwrap();
+        let data = self.get_formats_filter_locked(SUPPORTED_FORMATS, side, force)?;
         // We have a separate service named `file-clipboard` to handle file copy-paste.
         // We need to read the file urls because file copy may set the other clipboard formats such as text.
         #[cfg(feature = "unix-file-copy-paste")]
@@ -398,6 +660,16 @@ impl ClipboardContext {
             if data.iter().any(|c| matches!(c, ClipboardData::FileUrl(_))) {
                 return Ok(vec![]);
             }
+        }
+        if data.is_empty() {
+            return Ok(data);
+        }
+        if CLIPBOARD_DEDUP_STATE
+            .lock()
+            .unwrap()
+            .should_skip_and_update(side, &data, force, Instant::now())
+        {
+            return Ok(vec![]);
         }
         Ok(data)
     }
@@ -409,6 +681,15 @@ impl ClipboardContext {
         force: bool,
     ) -> ResultType<Vec<ClipboardData>> {
         let _lock = ARBOARD_MTX.lock().unwrap();
+        self.get_formats_filter_locked(formats, side, force)
+    }
+
+    fn get_formats_filter_locked(
+        &mut self,
+        formats: &[ClipboardFormat],
+        side: ClipboardSide,
+        force: bool,
+    ) -> ResultType<Vec<ClipboardData>> {
         let data = self.get_formats(formats)?;
         if data.is_empty() {
             return Ok(data);
@@ -453,9 +734,35 @@ impl ClipboardContext {
         }))
     }
 
-    fn set(&mut self, data: &[ClipboardData]) -> ResultType<()> {
+    fn set_and_record(
+        &mut self,
+        data: &[ClipboardData],
+        side: ClipboardSide,
+        input_hash: Option<[u8; 32]>,
+        input_text_hash: Option<[u8; 32]>,
+    ) -> ResultType<()> {
         let _lock = ARBOARD_MTX.lock().unwrap();
         self.inner.set_formats(data)?;
+        #[cfg(target_os = "macos")]
+        let (full_hash, text_hash) = {
+            // Read back under the same lock so arboard's macOS rewrites (HTML charset
+            // wrapper, RGBA->TIFF) match what the reader will observe.
+            match self.get_formats(SUPPORTED_FORMATS) {
+                Ok(readback) => (
+                    fingerprint_clipboard_data(&readback).or(input_hash),
+                    extract_plain_text_hash(&readback).or(input_text_hash),
+                ),
+                Err(_) => (input_hash, input_text_hash),
+            }
+        };
+        #[cfg(not(target_os = "macos"))]
+        let (full_hash, text_hash) = (input_hash, input_text_hash);
+        CLIPBOARD_DEDUP_STATE.lock().unwrap().record_remote_write(
+            side,
+            full_hash,
+            text_hash,
+            Instant::now(),
+        );
         Ok(())
     }
 
@@ -1132,5 +1439,98 @@ pub mod clipboard_listener {
             }
         });
         h
+    }
+}
+
+#[cfg(all(test, not(target_os = "android")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dedup_blocks_owner_stripped_echo_and_preserves_rich_upgrade_and_force() {
+        let mut state = ClipboardDedupState::default();
+        let t0 = Instant::now();
+        let written = vec![
+            ClipboardData::Text("hello".to_owned()),
+            ClipboardData::Html("<b>hello</b>".to_owned()),
+        ];
+        state.record_remote_write(
+            ClipboardSide::Host,
+            fingerprint_clipboard_data(&written),
+            extract_plain_text_hash(&written),
+            t0,
+        );
+
+        // Same formats in reversed order without owner marker must be skipped.
+        let echoed = vec![
+            ClipboardData::Html("<b>hello</b>".to_owned()),
+            ClipboardData::Text("hello".to_owned()),
+        ];
+        assert!(state.should_skip_and_update(
+            ClipboardSide::Host,
+            &echoed,
+            false,
+            t0 + Duration::from_millis(100),
+        ));
+
+        // Plain-text downgrade right after remote write (e.g. Maccy strip-formatting) is skipped.
+        let downgraded = vec![ClipboardData::Text("hello".to_owned())];
+        assert!(state.should_skip_and_update(
+            ClipboardSide::Host,
+            &downgraded,
+            false,
+            t0 + Duration::from_millis(200),
+        ));
+
+        // Force sync (new connection initial snapshot) bypasses dedup.
+        assert!(!state.should_skip_and_update(
+            ClipboardSide::Host,
+            &downgraded,
+            true,
+            t0 + Duration::from_millis(250),
+        ));
+
+        // Genuine new text passes, and upgrading that text to rich HTML also passes.
+        let new_plain = vec![ClipboardData::Text("world".to_owned())];
+        assert!(!state.should_skip_and_update(
+            ClipboardSide::Host,
+            &new_plain,
+            false,
+            t0 + Duration::from_millis(300),
+        ));
+        let new_rich = vec![
+            ClipboardData::Text("world".to_owned()),
+            ClipboardData::Html("<b>world</b>".to_owned()),
+        ];
+        assert!(!state.should_skip_and_update(
+            ClipboardSide::Host,
+            &new_rich,
+            false,
+            t0 + Duration::from_millis(350),
+        ));
+    }
+
+    #[test]
+    fn writer_slot_coalesces_per_side_to_latest() {
+        let mut slot = ClipboardWriterSlot::default();
+        let mk = |s: &str| {
+            vec![Clipboard {
+                content: s.as_bytes().to_vec().into(),
+                ..Default::default()
+            }]
+        };
+        slot.push(ClipboardSide::Host, mk("stale"));
+        slot.push(ClipboardSide::Client, mk("client-latest"));
+        slot.push(ClipboardSide::Host, mk("host-latest"));
+
+        let first = slot.take_next().expect("host slot populated");
+        assert!(first.0 == ClipboardSide::Host);
+        assert_eq!(first.1[0].content.as_ref(), b"host-latest");
+
+        let second = slot.take_next().expect("client slot populated");
+        assert!(second.0 == ClipboardSide::Client);
+        assert_eq!(second.1[0].content.as_ref(), b"client-latest");
+
+        assert!(slot.take_next().is_none());
     }
 }

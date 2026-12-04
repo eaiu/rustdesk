@@ -83,14 +83,17 @@ extern "C" {
     // Actually return CFDataRef which is const here, but for coding convenience, return *mut c_void
     fn TISGetInputSourceProperty(source: TISInputSourceRef, property: *const c_void)
         -> *mut c_void;
-    // not present in servo/core-graphics
-    fn CGEventCreateScrollWheelEvent(
-        source: &CGEventSourceRef,
-        units: ScrollUnit,
+    fn CGEventCreateScrollWheelEvent2(
+        source: *const c_void,
+        units: u32,
         wheelCount: u32,
         wheel1: i32,
-        ...
+        wheel2: i32,
+        wheel3: i32,
     ) -> *mut MyCGEvent;
+    fn CGEventSetLocation(event: *mut MyCGEvent, location: CGPoint);
+    fn CGEventSetFlags(event: *mut MyCGEvent, flags: CGEventFlags);
+    fn CGEventSetIntegerValueField(event: *mut MyCGEvent, field: CGEventField, value: i64);
     fn CGEventSourceKeyState(stateID: i32, key: u16) -> bool;
     fn IsSecureEventInputEnabled() -> Boolean;
 }
@@ -119,6 +122,7 @@ pub struct Enigo {
     multiple_click: i64,
     ignore_flags: bool,
     flags: CGEventFlags,
+    last_posted_mouse_point: Option<(i32, i32, usize)>,
     char_to_vkey_map: Map<String, Map<char, CGKeyCode>>,
 }
 
@@ -138,14 +142,39 @@ impl Enigo {
         self.flags = CGEventFlags::CGEventFlagNull;
     }
 
+    /// Set raw `CGEventFlags` bitmask directly on macOS.
+    pub fn set_flags_bits(&mut self, bits: u64) {
+        self.flags = CGEventFlags::from_bits_truncate(bits);
+    }
+
+    /// Force-release a modifier key with explicit empty flags, ignoring `ignore_flags`.
+    /// Used by `fix_modifiers` and disconnect cleanup so stuck OS modifier bits are cleared
+    /// even when Map/Translate mode is active.
+    pub fn release_modifier_clear_flags(&mut self, key: Key) {
+        let code = self.key_to_keycode(key);
+        if code == u16::MAX {
+            return;
+        }
+        if let Some(src) = self.event_source.as_ref() {
+            if let Ok(event) = CGEvent::new_keyboard_event(src.clone(), code, false) {
+                event.set_flags(CGEventFlags::CGEventFlagNull);
+                event.set_integer_value_field(
+                    EventField::EVENT_SOURCE_USER_DATA,
+                    ENIGO_INPUT_EXTRA_VALUE,
+                );
+                event.post(CGEventTapLocation::HID);
+            }
+        }
+    }
+
     ///
     pub fn add_flag(&mut self, key: &Key) {
         let flag = match key {
             &Key::CapsLock => CGEventFlags::CGEventFlagAlphaShift,
-            &Key::Shift => CGEventFlags::CGEventFlagShift,
-            &Key::Control => CGEventFlags::CGEventFlagControl,
-            &Key::Alt => CGEventFlags::CGEventFlagAlternate,
-            &Key::Meta => CGEventFlags::CGEventFlagCommand,
+            &Key::Shift | &Key::RightShift => CGEventFlags::CGEventFlagShift,
+            &Key::Control | &Key::RightControl => CGEventFlags::CGEventFlagControl,
+            &Key::Alt | &Key::Option | &Key::RightAlt => CGEventFlags::CGEventFlagAlternate,
+            &Key::Meta | &Key::RWin => CGEventFlags::CGEventFlagCommand,
             &Key::NumLock => CGEventFlags::CGEventFlagNumericPad,
             _ => CGEventFlags::CGEventFlagNull,
         };
@@ -204,6 +233,7 @@ impl Default for Enigo {
             last_click_time: None,
             ignore_flags: false,
             flags: CGEventFlags::CGEventFlagNull,
+            last_posted_mouse_point: None,
             char_to_vkey_map: Default::default(),
         }
     }
@@ -313,6 +343,7 @@ impl MouseControllable for Enigo {
                 if let Some(v) = btn_value {
                     event.set_integer_value_field(EventField::MOUSE_EVENT_BUTTON_NUMBER, v);
                 }
+                self.last_posted_mouse_point = None;
                 self.post(event, None);
             }
         }
@@ -352,6 +383,7 @@ impl MouseControllable for Enigo {
                 if let Some(v) = btn_value {
                     event.set_integer_value_field(EventField::MOUSE_EVENT_BUTTON_NUMBER, v);
                 }
+                self.last_posted_mouse_point = None;
                 self.post(event, None);
             }
         }
@@ -363,56 +395,11 @@ impl MouseControllable for Enigo {
     }
 
     fn mouse_scroll_x(&mut self, length: i32) {
-        let mut scroll_direction = -1; // 1 left -1 right;
-        let mut length = length;
-
-        if length < 0 {
-            length *= -1;
-            scroll_direction *= -1;
-        }
-
-        if let Some(src) = self.event_source.as_ref() {
-            for _ in 0..length {
-                unsafe {
-                    let mouse_ev = CGEventCreateScrollWheelEvent(
-                        &src,
-                        ScrollUnit::Line,
-                        2, // CGWheelCount 1 = y 2 = xy 3 = xyz
-                        0,
-                        scroll_direction,
-                    );
-
-                    CGEventPost(CGEventTapLocation::HID, mouse_ev);
-                    CFRelease(mouse_ev as *const std::ffi::c_void);
-                }
-            }
-        }
+        self.mouse_scroll_xy(length, 0, false);
     }
 
     fn mouse_scroll_y(&mut self, length: i32) {
-        let mut scroll_direction = -1; // 1 left -1 right;
-        let mut length = length;
-
-        if length < 0 {
-            length *= -1;
-            scroll_direction *= -1;
-        }
-
-        if let Some(src) = self.event_source.as_ref() {
-            for _ in 0..length {
-                unsafe {
-                    let mouse_ev = CGEventCreateScrollWheelEvent(
-                        &src,
-                        ScrollUnit::Line,
-                        1, // CGWheelCount 1 = y 2 = xy 3 = xyz
-                        scroll_direction,
-                    );
-
-                    CGEventPost(CGEventTapLocation::HID, mouse_ev);
-                    CFRelease(mouse_ev as *const std::ffi::c_void);
-                }
-            }
-        }
+        self.mouse_scroll_xy(0, length, false);
     }
 }
 
@@ -452,7 +439,14 @@ impl KeyboardControllable for Enigo {
         for (idx, chunk) in chunks.into_iter().enumerate() {
             if let Ok(event) = CGEvent::new_keyboard_event(src.clone(), 0, true) {
                 event.set_string(chunk);
-                self.post(event, None);
+                // Clear flags unconditionally so Unicode text injection never inherits
+                // stale modifier bits (e.g. Option/Command) in Translate mode.
+                event.set_flags(CGEventFlags::CGEventFlagNull);
+                event.set_integer_value_field(
+                    EventField::EVENT_SOURCE_USER_DATA,
+                    ENIGO_INPUT_EXTRA_VALUE,
+                );
+                event.post(CGEventTapLocation::HID);
             } else {
                 hbb_common::throttled_log!(
                     KEYBOARD_ERROR_LOG_INTERVAL,
@@ -570,6 +564,9 @@ impl Enigo {
     /// Without setting these fields, the browser sees zero movement.
     fn mouse_move_to_impl(&mut self, x: i32, y: i32, delta: Option<(i32, i32)>) {
         let pressed = Self::pressed_buttons();
+        if should_skip_absolute_mouse_move(self.last_posted_mouse_point, x, y, pressed, delta) {
+            return;
+        }
 
         // Determine event type and corresponding mouse button based on pressed buttons.
         // The CGMouseButton must match the event type for drag events.
@@ -593,6 +590,9 @@ impl Enigo {
                 if let Some((dx, dy)) = delta {
                     event.set_integer_value_field(EventField::MOUSE_EVENT_DELTA_X, dx as i64);
                     event.set_integer_value_field(EventField::MOUSE_EVENT_DELTA_Y, dy as i64);
+                    self.last_posted_mouse_point = None;
+                } else {
+                    self.last_posted_mouse_point = Some((x, y, pressed));
                 }
                 self.post(event, None);
             }
@@ -788,56 +788,47 @@ impl Enigo {
         }
     }
 
-    #[inline]
-    fn mouse_scroll_impl(&mut self, length: i32, is_track_pad: bool, is_horizontal: bool) {
-        let mut scroll_direction = -1; // 1 left -1 right;
-        let mut length = length;
-
-        if length < 0 {
-            length *= -1;
-            scroll_direction *= -1;
-        }
-
-        if let Some(src) = self.event_source.as_ref() {
-            for _ in 0..length {
-                unsafe {
-                    let units = if is_track_pad {
-                        ScrollUnit::Pixel
-                    } else {
-                        ScrollUnit::Line
-                    };
-                    let mouse_ev = if is_horizontal {
-                        CGEventCreateScrollWheelEvent(
-                            &src,
-                            units,
-                            2, // CGWheelCount 1 = y 2 = xy 3 = xyz
-                            0,
-                            scroll_direction,
-                        )
-                    } else {
-                        CGEventCreateScrollWheelEvent(
-                            &src,
-                            units,
-                            1, // CGWheelCount 1 = y 2 = xy 3 = xyz
-                            scroll_direction,
-                        )
-                    };
-
-                    CGEventPost(CGEventTapLocation::HID, mouse_ev);
-                    CFRelease(mouse_ev as *const std::ffi::c_void);
+    /// Post a single dual-axis scroll event at the current cursor location.
+    pub fn mouse_scroll_xy(&mut self, dx: i32, dy: i32, is_track_pad: bool) {
+        let Some((wheel1, wheel2)) = compute_scroll_wheel_axes(dx, dy) else {
+            return;
+        };
+        let units = if is_track_pad {
+            ScrollUnit::Pixel as u32
+        } else {
+            ScrollUnit::Line as u32
+        };
+        let (cur_x, cur_y) = self
+            .last_posted_mouse_point
+            .map(|(x, y, _)| (x, y))
+            .unwrap_or_else(Self::mouse_location);
+        let loc = CGPoint::new(cur_x as f64, cur_y as f64);
+        unsafe {
+            let mouse_ev = CGEventCreateScrollWheelEvent2(null_mut(), units, 2, wheel1, wheel2, 0);
+            if !mouse_ev.is_null() {
+                CGEventSetLocation(mouse_ev, loc);
+                if !self.ignore_flags {
+                    CGEventSetFlags(mouse_ev, self.flags);
                 }
+                CGEventSetIntegerValueField(
+                    mouse_ev,
+                    EventField::EVENT_SOURCE_USER_DATA,
+                    ENIGO_INPUT_EXTRA_VALUE,
+                );
+                CGEventPost(CGEventTapLocation::HID, mouse_ev);
+                CFRelease(mouse_ev as *const std::ffi::c_void);
             }
         }
     }
 
     /// handle scroll vertically
     pub fn mouse_scroll_y(&mut self, length: i32, is_track_pad: bool) {
-        self.mouse_scroll_impl(length, is_track_pad, false)
+        self.mouse_scroll_xy(0, length, is_track_pad)
     }
 
     /// handle scroll horizontally
     pub fn mouse_scroll_x(&mut self, length: i32, is_track_pad: bool) {
-        self.mouse_scroll_impl(length, is_track_pad, true)
+        self.mouse_scroll_xy(length, 0, is_track_pad)
     }
 }
 
@@ -938,6 +929,23 @@ fn get_map(name: &str, layout: *const u8) -> Map<char, CGKeyCode> {
 }
 unsafe impl Send for Enigo {}
 
+fn should_skip_absolute_mouse_move(
+    last: Option<(i32, i32, usize)>,
+    x: i32,
+    y: i32,
+    pressed: usize,
+    delta: Option<(i32, i32)>,
+) -> bool {
+    delta.is_none() && last == Some((x, y, pressed))
+}
+
+fn compute_scroll_wheel_axes(dx: i32, dy: i32) -> Option<(i32, i32)> {
+    if dx == 0 && dy == 0 {
+        return None;
+    }
+    Some((dy.saturating_neg(), dx.saturating_neg()))
+}
+
 fn split_utf16_chunks(text: &str, max_units: usize) -> Vec<&str> {
     let limit = max_units.max(2);
     let mut chunks = Vec::new();
@@ -1008,5 +1016,40 @@ mod tests {
     #[test]
     fn secure_event_input_query_succeeds() {
         let _ = Enigo::is_secure_event_input_enabled();
+    }
+
+    #[test]
+    fn absolute_mouse_move_dedups_identical_point_and_button_state_only() {
+        assert!(should_skip_absolute_mouse_move(
+            Some((100, 200, 0)),
+            100,
+            200,
+            0,
+            None,
+        ));
+        assert!(!should_skip_absolute_mouse_move(
+            Some((100, 200, 0)),
+            100,
+            200,
+            1,
+            None,
+        ));
+        assert!(!should_skip_absolute_mouse_move(
+            Some((100, 200, 0)),
+            100,
+            200,
+            0,
+            Some((0, 0)),
+        ));
+    }
+
+    #[test]
+    fn scroll_wheel_axes_coalesce_dual_axis_and_avoid_min_overflow() {
+        assert_eq!(compute_scroll_wheel_axes(0, 0), None);
+        assert_eq!(compute_scroll_wheel_axes(3, -5), Some((5, -3)));
+        assert_eq!(
+            compute_scroll_wheel_axes(i32::MIN, i32::MIN),
+            Some((i32::MAX, i32::MAX))
+        );
     }
 }

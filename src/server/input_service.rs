@@ -1,3 +1,5 @@
+#[cfg(target_os = "macos")]
+use super::macos_input::MacosKeyboardInjector;
 #[cfg(target_os = "linux")]
 use super::rdp_input::client::{RdpInputKeyboard, RdpInputMouse};
 use super::*;
@@ -12,8 +14,6 @@ use dispatch::Queue;
 use enigo::{Enigo, Key, KeyboardControllable, MouseButton, MouseControllable};
 use hbb_common::{get_time, protobuf::EnumOrUnknown};
 use rdev::{self, EventType, Key as RdevKey, KeyCode, RawKey};
-#[cfg(target_os = "macos")]
-use rdev::{CGEventSourceStateID, CGEventTapLocation, VirtualInput};
 #[cfg(target_os = "linux")]
 use scrap::wayland::pipewire::RDP_SESSION_INFO;
 #[cfg(target_os = "linux")]
@@ -246,12 +246,11 @@ impl LockModesHandler {
         //     CGEventSourceStateID::CombinedSessionState,
         //     rdev::kVK_CapsLock,
         // );
-        let local_caps_enabled = unsafe {
-            let _lock = VIRTUAL_INPUT_MTX.lock();
-            VIRTUAL_INPUT_STATE
-                .as_ref()
-                .map_or(false, |input| input.capslock_down)
-        };
+        let local_caps_enabled = VIRTUAL_INPUT_STATE
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map_or(false, |input| input.capslock_down);
         if event_caps_enabled && !local_caps_enabled {
             press_capslock();
         } else if !event_caps_enabled && local_caps_enabled {
@@ -705,50 +704,34 @@ lazy_static::lazy_static! {
 }
 
 #[cfg(target_os = "macos")]
-struct VirtualInputState {
-    virtual_input: VirtualInput,
-    capslock_down: bool,
+static VIRTUAL_INPUT_STATE: Mutex<Option<MacosKeyboardInjector>> = Mutex::new(None);
+
+#[cfg(target_os = "macos")]
+#[inline]
+fn current_macos_modifier_flags_bits() -> u64 {
+    VIRTUAL_INPUT_STATE
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|state| state.current_flags().bits())
+        .unwrap_or(0)
 }
 
 #[cfg(target_os = "macos")]
-impl VirtualInputState {
-    const KEY_UP_ERROR_LOG_INTERVAL: Duration = Duration::from_secs(5);
-
-    fn new() -> Option<Self> {
-        VirtualInput::new(
-            CGEventSourceStateID::CombinedSessionState,
-            // Note: `CGEventTapLocation::Session` will be affected by the mouse events.
-            // When we're simulating key events, then move the physical mouse, the key events will be affected.
-            // It looks like https://github.com/rustdesk/rustdesk/issues/9729#issuecomment-2432306822
-            // 1. Press "Command" key in RustDesk
-            // 2. Move the physical mouse
-            // 3. Press "V" key in RustDesk
-            // Then the controlled side just prints "v" instead of pasting.
-            //
-            // Changing `CGEventTapLocation::Session` to `CGEventTapLocation::HID` fixes it.
-            // But we do not consider this as a bug, because it's not a common case,
-            // we consider only RustDesk operates the controlled side.
-            //
-            // https://developer.apple.com/documentation/coregraphics/cgeventtaplocation/
-            CGEventTapLocation::Session,
-        )
-        .map(|virtual_input| Self {
-            virtual_input,
-            capslock_down: false,
-        })
-        .ok()
-    }
-
-    #[inline]
-    fn simulate(&self, event_type: &EventType) -> ResultType<()> {
-        Ok(self.virtual_input.simulate(&event_type)?)
+#[inline]
+fn reconcile_macos_mouse_modifiers(modifiers: &[EnumOrUnknown<ControlKey>]) {
+    if let Some(state) = VIRTUAL_INPUT_STATE.lock().unwrap().as_mut() {
+        state.reconcile_with_mouse_modifiers(modifiers);
     }
 }
 
 #[cfg(target_os = "macos")]
-static mut VIRTUAL_INPUT_MTX: Mutex<()> = Mutex::new(());
-#[cfg(target_os = "macos")]
-static mut VIRTUAL_INPUT_STATE: Option<VirtualInputState> = None;
+#[inline]
+fn clear_macos_enigo_modifier(key: Key) {
+    if let Some(state) = VIRTUAL_INPUT_STATE.lock().unwrap().as_mut() {
+        state.clear_enigo_modifier(key);
+    }
+}
 
 // First call set_uinput() will create keyboard and mouse clients.
 // The clients are ipc connections that must live shorter than tokio runtime.
@@ -856,22 +839,6 @@ fn modifier_sleep() {
 #[cfg(not(target_os = "macos"))]
 fn is_pressed(key: &Key, en: &mut Enigo) -> bool {
     get_modifier_state(key.clone(), en)
-}
-
-// Sleep for 8ms is enough in my tests, but we sleep 12ms to be safe.
-// sleep 12ms In my test, the characters are already output in real time.
-#[inline]
-#[cfg(target_os = "macos")]
-fn key_sleep() {
-    // https://www.reddit.com/r/rustdesk/comments/1kn1w5x/typing_lags_when_connecting_to_macos_clients/
-    //
-    // There's a strange bug when running by `launchctl load -w /Library/LaunchAgents/abc.plist`
-    // `std::thread::sleep(Duration::from_millis(20));` may sleep 90ms or more.
-    // Though `/Applications/RustDesk.app/Contents/MacOS/rustdesk --server` in terminal is ok.
-    let now = Instant::now();
-    while now.elapsed() < Duration::from_millis(12) {
-        std::thread::sleep(Duration::from_millis(1));
-    }
 }
 
 #[inline]
@@ -996,6 +963,9 @@ pub fn release_device_modifiers() {
         Key::RWin,
     ] {
         if get_modifier_state(modifier, &mut en) {
+            #[cfg(target_os = "macos")]
+            en.release_modifier_clear_flags(modifier);
+            #[cfg(not(target_os = "macos"))]
             en.key_up(modifier);
         }
     }
@@ -1073,14 +1043,16 @@ fn release_keys_and_reset_macos(keys: Vec<KeysDown>) {
             }
         }
     }
+    if let Some(state) = VIRTUAL_INPUT_STATE.lock().unwrap().as_mut() {
+        state.release_all_modifiers();
+    }
     release_device_modifiers();
-    let capslock_down = unsafe {
-        let _lock = VIRTUAL_INPUT_MTX.lock();
-        VIRTUAL_INPUT_STATE
-            .as_ref()
-            .map(|state| state.capslock_down)
-            .unwrap_or(false)
-    };
+    let capslock_down = VIRTUAL_INPUT_STATE
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|state| state.capslock_down)
+        .unwrap_or(false);
     if capslock_down {
         release_capslock();
     }
@@ -1120,6 +1092,12 @@ fn fix_modifier(
             // AltGr case
             return;
         }
+        #[cfg(target_os = "macos")]
+        {
+            clear_macos_enigo_modifier(key1);
+            en.release_modifier_clear_flags(key1);
+        }
+        #[cfg(not(target_os = "macos"))]
         en.key_up(key1);
         log::debug!("Fixed {:?}", key1);
     }
@@ -1364,13 +1342,25 @@ pub fn handle_mouse_simulation_(evt: &MouseEvent, conn: i32) {
     let evt_type = evt.mask & MOUSE_TYPE_MASK;
     let mut en = ENIGO.lock().unwrap();
     #[cfg(target_os = "macos")]
-    en.set_ignore_flags(enigo_ignore_flags());
+    {
+        if evt_type == MOUSE_TYPE_DOWN {
+            reconcile_macos_mouse_modifiers(&evt.modifiers[..]);
+        } else if !LAST_KEY_LEGACY_MODE.load(Ordering::SeqCst) {
+            en.set_ignore_flags(false);
+            en.set_flags_bits(current_macos_modifier_flags_bits());
+        } else {
+            en.set_ignore_flags(enigo_ignore_flags());
+        }
+    }
     #[cfg(not(target_os = "macos"))]
     let mut to_release = Vec::new();
     if evt_type == MOUSE_TYPE_DOWN {
         fix_modifiers(&evt.modifiers[..], &mut en, 0);
         #[cfg(target_os = "macos")]
-        en.reset_flag();
+        {
+            en.set_ignore_flags(false);
+            en.reset_flag();
+        }
         for ref ck in evt.modifiers.iter() {
             if let Some(key) = MODIFIER_MAP.get(&ck.value()) {
                 #[cfg(target_os = "macos")]
@@ -1510,11 +1500,8 @@ pub fn handle_mouse_simulation_(evt: &MouseEvent, conn: i32) {
                     y = 0;
                 }
 
-                if x != 0 {
-                    en.mouse_scroll_x(x, is_track_pad);
-                }
-                if y != 0 {
-                    en.mouse_scroll_y(y, is_track_pad);
+                if x != 0 || y != 0 {
+                    en.mouse_scroll_xy(x, y, is_track_pad);
                 }
             }
 
@@ -1644,23 +1631,12 @@ pub fn handle_key(evt: &KeyEvent) {
     // having GUI, run main GUI thread, otherwise crash
     let evt = evt.clone();
     QUEUE.exec_async(move || handle_key_(&evt));
-    // Key sleep is required for macOS.
-    // If we don't sleep, the key press/release events may not take effect.
-    //
-    // For example, the controlled side osx `12.7.6` or `15.1.1`
-    // If we input characters quickly and continuously, and press or release "Shift" for a short period of time,
-    // it is possible that after releasing "Shift", the controlled side will still print uppercase characters.
-    // Though it is not very easy to reproduce.
-    key_sleep();
 }
 
 #[cfg(target_os = "macos")]
 #[inline]
 fn reset_input() {
-    unsafe {
-        let _lock = VIRTUAL_INPUT_MTX.lock();
-        VIRTUAL_INPUT_STATE = VirtualInputState::new();
-    }
+    *VIRTUAL_INPUT_STATE.lock().unwrap() = MacosKeyboardInjector::new();
 }
 
 #[cfg(target_os = "macos")]
@@ -1705,47 +1681,41 @@ fn sim_rdev_rawkey_virtual(code: u32, keydown: bool) {
 #[inline]
 #[cfg(target_os = "macos")]
 fn simulate_(event_type: &EventType) {
-    unsafe {
-        let _lock = VIRTUAL_INPUT_MTX.lock();
-        if let Some(input) = VIRTUAL_INPUT_STATE.as_ref() {
-            let _ = input.simulate(&event_type);
-        } else if matches!(event_type, EventType::KeyRelease(_)) {
-            hbb_common::throttled_log!(
-                VirtualInputState::KEY_UP_ERROR_LOG_INTERVAL,
-                error,
-                "Failed to inject macOS key-up: virtual input is not initialized"
-            );
+    const KEY_UP_ERROR_LOG_INTERVAL: Duration = Duration::from_secs(5);
+    let (keycode, is_down) = match event_type {
+        EventType::KeyPress(RdevKey::RawKey(RawKey::MacVirtualKeycode(code))) => (*code as u16, true),
+        EventType::KeyRelease(RdevKey::RawKey(RawKey::MacVirtualKeycode(code))) => {
+            (*code as u16, false)
         }
+        _ => {
+            let _ = rdev::simulate(event_type);
+            return;
+        }
+    };
+    if let Some(input) = VIRTUAL_INPUT_STATE.lock().unwrap().as_mut() {
+        input.send_keycode(keycode, is_down);
+    } else if !is_down {
+        hbb_common::throttled_log!(
+            KEY_UP_ERROR_LOG_INTERVAL,
+            error,
+            "Failed to inject macOS key-up: virtual input is not initialized"
+        );
     }
 }
 
 #[inline]
 #[cfg(target_os = "macos")]
 fn press_capslock() {
-    let caps_key = RdevKey::RawKey(rdev::RawKey::MacVirtualKeycode(rdev::kVK_CapsLock));
-    unsafe {
-        let _lock = VIRTUAL_INPUT_MTX.lock();
-        if let Some(input) = VIRTUAL_INPUT_STATE.as_mut() {
-            if input.simulate(&EventType::KeyPress(caps_key)).is_ok() {
-                input.capslock_down = true;
-                key_sleep();
-            }
-        }
+    if let Some(input) = VIRTUAL_INPUT_STATE.lock().unwrap().as_mut() {
+        input.set_capslock_down(true);
     }
 }
 
 #[cfg(target_os = "macos")]
 #[inline]
 fn release_capslock() {
-    let caps_key = RdevKey::RawKey(rdev::RawKey::MacVirtualKeycode(rdev::kVK_CapsLock));
-    unsafe {
-        let _lock = VIRTUAL_INPUT_MTX.lock();
-        if let Some(input) = VIRTUAL_INPUT_STATE.as_mut() {
-            if input.simulate(&EventType::KeyRelease(caps_key)).is_ok() {
-                input.capslock_down = false;
-                key_sleep();
-            }
-        }
+    if let Some(input) = VIRTUAL_INPUT_STATE.lock().unwrap().as_mut() {
+        input.set_capslock_down(false);
     }
 }
 
