@@ -12,6 +12,7 @@ use hbb_common::{
     ResultType,
 };
 use serde_derive::Serialize;
+use sha2::{Digest, Sha256};
 use std::{collections::HashMap, path::PathBuf, sync::Mutex};
 
 lazy_static! {
@@ -65,6 +66,7 @@ struct DownloadRequest {
     url: String,
     path: Option<PathBuf>,
     expected_size: u64,
+    expected_sha256: String,
 }
 
 // The caller should check if the file is downloaded successfully and remove the job from the map.
@@ -74,6 +76,7 @@ pub fn download_file(
     options: DownloadOptions,
 ) -> ResultType<String> {
     let id = url.clone();
+    let expected_sha256 = options.artifact_sha256.clone();
     let (tx, rx) = unbounded_channel();
     {
         let mut downloaders = DOWNLOADERS.lock().unwrap();
@@ -127,6 +130,7 @@ pub fn download_file(
         url,
         path,
         expected_size: options.expected_size,
+        expected_sha256,
     };
     let worker_id = id.clone();
     std::thread::spawn(move || match do_download(request, rx) {
@@ -167,13 +171,18 @@ pub fn download_file(
         Err(e) => {
             let err = e.to_string();
             log::error!("Download {}, failed: {}", &worker_id, &err);
-            DOWNLOADERS
-                .lock()
-                .unwrap()
-                .get_mut(&worker_id)
-                .map(|downloader| {
+            let failed_path = {
+                let mut downloaders = DOWNLOADERS.lock().unwrap();
+                downloaders.get_mut(&worker_id).and_then(|downloader| {
                     downloader.error = Some(err);
-                });
+                    downloader.path.clone()
+                })
+            };
+            if let Some(p) = failed_path {
+                if p.exists() {
+                    std::fs::remove_file(p).ok();
+                }
+            }
         }
     });
 
@@ -201,6 +210,7 @@ async fn do_download(
 
     let mut is_all_downloaded = false;
     let mut downloaded_size = 0_u64;
+    let mut hasher = Sha256::new();
     let mut response;
     tokio::select! {
         _ = rx_cancel.recv() => {
@@ -253,6 +263,7 @@ async fn do_download(
                                 downloader.data.extend_from_slice(&chunk);
                             }
                         }
+                        hasher.update(&chunk);
                         downloaded_size = next_size;
                         let mut downloaders = DOWNLOADERS.lock().unwrap();
                         let Some(downloader) = downloaders.get_mut(&request.id) else {
@@ -283,6 +294,17 @@ async fn do_download(
             request.expected_size,
             downloaded_size
         );
+    }
+    if is_all_downloaded && !request.expected_sha256.trim().is_empty() {
+        let actual_sha256 = format!("{:x}", hasher.finalize());
+        let expected_sha256 = request.expected_sha256.trim().to_ascii_lowercase();
+        if actual_sha256 != expected_sha256 {
+            bail!(
+                "Download SHA256 mismatch: expected {}, got {}",
+                expected_sha256,
+                actual_sha256
+            );
+        }
     }
     if is_all_downloaded {
         let mut downloaders = DOWNLOADERS.lock().unwrap();

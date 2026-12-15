@@ -95,8 +95,48 @@ fn install_android_deps() {
     println!("cargo:rustc-link-lib=OpenSLES");
 }
 
+fn emit_update_build_env() {
+    let env_sha = std::env::var("GITHUB_SHA").ok().unwrap_or_default();
+    let commit = if env_sha.trim().len() >= 7 {
+        env_sha.trim().chars().take(9).collect::<String>()
+    } else {
+        std::process::Command::new("git")
+            .args(["rev-parse", "--short=9", "HEAD"])
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .and_then(|out| String::from_utf8(out.stdout).ok())
+            .map(|s| s.trim().to_owned())
+            .unwrap_or_default()
+    };
+    let commit_ts = std::process::Command::new("git")
+        .args(["show", "-s", "--format=%ct", "HEAD"])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .map(|s| s.trim().to_owned())
+        .filter(|s| s.parse::<i64>().is_ok())
+        .unwrap_or_else(|| "0".to_owned());
+    let update_repo = std::env::var("RUSTDESK_UPDATE_REPO")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "eaiu/rustdesk".to_owned());
+
+    println!("cargo:rustc-env=RUSTDESK_BUILD_COMMIT={commit}");
+    println!("cargo:rustc-env=RUSTDESK_BUILD_COMMIT_TIMESTAMP={commit_ts}");
+    println!("cargo:rustc-env=RUSTDESK_UPDATE_REPO={update_repo}");
+    println!("cargo:rerun-if-env-changed=GITHUB_SHA");
+    println!("cargo:rerun-if-env-changed=RUSTDESK_UPDATE_REPO");
+    if std::path::Path::new(".git/HEAD").exists() {
+        println!("cargo:rerun-if-changed=.git/HEAD");
+    }
+}
+
 fn main() {
     hbb_common::gen_version();
+    emit_update_build_env();
     install_android_deps();
     #[cfg(all(windows, feature = "inline"))]
     build_manifest();

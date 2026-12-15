@@ -32,9 +32,11 @@ import android.media.MediaFormat
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.webkit.MimeTypeMap
 import android.util.DisplayMetrics
 import androidx.annotation.RequiresApi
+import androidx.core.content.FileProvider
 import org.json.JSONArray
 import org.json.JSONObject
 import com.hjq.permissions.XXPermissions
@@ -82,6 +84,7 @@ class MainActivity : FlutterActivity() {
     )
 
     private var pendingPicker: PendingPicker? = null
+    private var pendingInstallApk: File? = null
     private val documentPicker by lazy { DocumentPicker(this) }
 
     private var isAudioStart = false
@@ -151,6 +154,19 @@ class MainActivity : FlutterActivity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_INSTALL_UNKNOWN_APPS) {
+            val apk = pendingInstallApk
+            pendingInstallApk = null
+            if (apk != null && (Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+                    packageManager.canRequestPackageInstalls())) {
+                try {
+                    launchApkInstaller(apk)
+                } catch (e: Exception) {
+                    Log.e(logTag, "Failed to launch APK installer after permission grant", e)
+                }
+            }
+            return
+        }
         if (documentPicker.onResult(requestCode, resultCode, data)) return
         if (requestCode == REQ_IMPORT_FILES) {
             val pending = pendingPicker as? PendingPicker.ImportFiles ?: return
@@ -758,11 +774,62 @@ class MainActivity : FlutterActivity() {
                 "on_voice_call_closed" -> {
                     onVoiceCallClosed()
                 }
+                "install_apk" -> {
+                    val rawPath = call.arguments as? String
+                    val apkFile = rawPath?.let { canonicalUpdateApkFile(it) }
+                    if (apkFile == null) {
+                        result.error("invalid_apk_path", "APK file is missing or outside app update directory", null)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                            !packageManager.canRequestPackageInstalls()) {
+                            pendingInstallApk = apkFile
+                            val permIntent = Intent(
+                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                Uri.parse("package:$packageName")
+                            )
+                            startActivityForResult(permIntent, REQ_INSTALL_UNKNOWN_APPS)
+                            result.success("permission_requested")
+                        } else {
+                            launchApkInstaller(apkFile)
+                            result.success("launched")
+                        }
+                    } catch (e: Exception) {
+                        Log.e(logTag, "Failed to install APK: ${apkFile.path}", e)
+                        result.error("install_failed", e.message, null)
+                    }
+                }
                 else -> {
                     result.error("-1", "No such method", null)
                 }
             }
         }
+    }
+
+    private fun canonicalUpdateApkFile(path: String): File? {
+        val file = runCatching { File(path).canonicalFile }.getOrNull() ?: return null
+        if (!file.isFile || !file.name.endsWith(".apk", ignoreCase = true)) {
+            return null
+        }
+        val allowedDirs = listOfNotNull(filesDir, getExternalFilesDir(null)).mapNotNull { root ->
+            runCatching { File(root, "updates").canonicalFile }.getOrNull()
+        }
+        return file.takeIf { candidate ->
+            allowedDirs.any { dir ->
+                candidate.path.startsWith(dir.path + File.separator)
+            }
+        }
+    }
+
+    private fun launchApkInstaller(apkFile: File) {
+        val uri = FileProvider.getUriForFile(this, "$packageName.update.fileprovider", apkFile)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        startActivity(intent)
     }
 
     private fun canonicalAppScopedFile(path: String): File? {

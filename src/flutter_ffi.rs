@@ -2801,6 +2801,8 @@ pub fn main_get_common(key: String) -> String {
         return ui_interface::is_permanent_password_set().to_string();
     } else if key == "local-permanent-password-set" {
         return ui_interface::is_local_permanent_password_set().to_string();
+    } else if key == "build-commit" {
+        return crate::common::BUILD_COMMIT.to_owned();
     } else {
         if key.starts_with("download-data-") {
             let id = key.replace("download-data-", "");
@@ -2811,14 +2813,14 @@ pub fn main_get_common(key: String) -> String {
                 }
             }
         } else if let Some(release_page_url) = key.strip_prefix("verified-download-url-") {
-            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            #[cfg(any(target_os = "windows", target_os = "macos", target_os = "android"))]
             {
                 return match verified_update_artifact_for_release_page_url(release_page_url) {
                     Ok(artifact) => artifact.url,
                     Err(e) => format!("error:{}", e),
                 };
             }
-            #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+            #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "android")))]
             {
                 "error:unsupported".to_owned()
             }
@@ -2847,7 +2849,7 @@ pub fn main_get_common_sync(key: String) -> SyncReturn<String> {
     SyncReturn(main_get_common(key))
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "android"))]
 fn push_update_me_error(error: String) {
     let data = HashMap::from([("name", "update-me".to_owned()), ("error", error)]);
     let _res = flutter::push_global_event(
@@ -2856,19 +2858,45 @@ fn push_update_me_error(error: String) {
     );
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "android"))]
 fn verified_update_artifact_for_release_page_url(
     release_page_url: &str,
 ) -> ResultType<crate::update_metadata::VerifiedUpdateArtifact> {
     #[cfg(target_os = "windows")]
     let update_msi = crate::platform::windows::is_msi_installed()? && !crate::is_custom_client();
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "android"))]
     let update_msi = false;
     let query = crate::updater::current_update_artifact_query(update_msi);
     crate::updater::verified_update_artifact_for_release_page_url(release_page_url, query)
 }
 
+#[cfg(target_os = "android")]
+fn verify_downloaded_android_apk(
+    apk_path: &std::path::Path,
+    expected_size: u64,
+    expected_sha256: &str,
+) -> ResultType<()> {
+    let metadata = std::fs::symlink_metadata(apk_path)?;
+    if !metadata.file_type().is_file() {
+        hbb_common::bail!("Downloaded APK is not a regular file");
+    }
+    if metadata.len() != expected_size {
+        hbb_common::bail!(
+            "Downloaded APK size mismatch: expected {}, got {}",
+            expected_size,
+            metadata.len()
+        );
+    }
+    let mut file = std::fs::File::open(apk_path)?;
+    crate::update_hash::verify_sha256_reader(&mut file, expected_sha256)
+        .map_err(|err| hbb_common::anyhow::anyhow!("Downloaded APK SHA256 verification failed: {:?}", err))
+}
+
 pub fn main_set_common(_key: String, _value: String) {
+    if _key == "check-software-update" {
+        crate::common::check_software_update_manual();
+        return;
+    }
     #[cfg(target_os = "windows")]
     if _key == "install-printer" && crate::platform::is_win_10_or_greater() {
         std::thread::spawn(move || {
@@ -2901,7 +2929,7 @@ pub fn main_set_common(_key: String, _value: String) {
             );
         });
     }
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "android"))]
     {
         use crate::updater::get_update_download_file_from_url;
         if _key == "download-new-version" {
@@ -2982,6 +3010,22 @@ pub fn main_set_common(_key: String, _value: String) {
                 &artifact.sha256,
                 Some(artifact.size),
             );
+            #[cfg(target_os = "android")]
+            let update_res = verify_downloaded_android_apk(
+                &new_version_file,
+                artifact.size,
+                &artifact.sha256,
+            )
+            .map(|_| {
+                let data = HashMap::from([
+                    ("name", "update-me".to_owned()),
+                    ("apk_path", new_version_file_str.to_owned()),
+                ]);
+                let _res = flutter::push_global_event(
+                    flutter::APP_TYPE_MAIN,
+                    serde_json::ser::to_string(&data).unwrap_or("".to_owned()),
+                );
+            });
             if update_res.is_err() {
                 crate::updater::remove_update_file(&new_version_file);
             }

@@ -1,5 +1,7 @@
 use crate::{
-    common::{display_version_from_release_id, release_id_from_update_url},
+    common::{
+        display_version_from_release_id, release_id_from_update_url, update_github_owner_repo,
+    },
     hbbs_http::create_http_client_with_url_strict,
     update_metadata::{UpdateArtifactQuery, UpdateMetadataRequirements, VerifiedUpdateArtifact},
 };
@@ -27,7 +29,11 @@ pub(crate) fn current_update_platform() -> &'static str {
     {
         "macos"
     }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[cfg(target_os = "android")]
+    {
+        "android"
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "android")))]
     {
         std::env::consts::OS
     }
@@ -65,7 +71,11 @@ pub(crate) fn current_update_format(update_msi: bool) -> &'static str {
     {
         "dmg"
     }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[cfg(target_os = "android")]
+    {
+        "apk"
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "android")))]
     {
         "unknown"
     }
@@ -106,8 +116,9 @@ pub(super) fn verified_update_artifact_from_release_page_url(
 ) -> ResultType<VerifiedUpdateArtifact> {
     let release_id = release_id_from_update_url(update_url)?;
     let display_version = display_version_from_release_id(&release_id)?;
+    let (expected_owner, expected_repo) = update_github_owner_repo();
     let expected_artifact_url_prefix =
-        format!("https://github.com/rustdesk/rustdesk/releases/download/{release_id}/");
+        format!("https://github.com/{expected_owner}/{expected_repo}/releases/download/{release_id}/");
     let metadata_url = format!("{expected_artifact_url_prefix}rustdesk-update.json");
     let signature_url = format!("{metadata_url}.sig");
     let metadata_bytes = fetch_update_sidecar_bytes(&metadata_url)?;
@@ -177,8 +188,9 @@ pub fn get_update_download_file_from_url(url: &str) -> Option<PathBuf> {
     let tag = segments.next()?;
     let filename = segments.next()?;
 
-    if owner != "rustdesk"
-        || repo != "rustdesk"
+    let (expected_owner, expected_repo) = update_github_owner_repo();
+    if owner != expected_owner
+        || repo != expected_repo
         || releases != "releases"
         || download != "download"
         || tag.is_empty()
@@ -188,6 +200,15 @@ pub fn get_update_download_file_from_url(url: &str) -> Option<PathBuf> {
         return None;
     }
 
+    #[cfg(target_os = "android")]
+    {
+        let home_dir = hbb_common::config::APP_HOME_DIR.read().unwrap().clone();
+        if home_dir.is_empty() {
+            return None;
+        }
+        Some(PathBuf::from(home_dir).join("updates").join(filename))
+    }
+    #[cfg(not(target_os = "android"))]
     Some(std::env::temp_dir().join(filename))
 }
 
@@ -213,33 +234,35 @@ mod tests {
 
     #[test]
     fn update_download_file_accepts_expected_github_asset_urls() {
-        let file = get_update_download_file_from_url(
-            "https://github.com/rustdesk/rustdesk/releases/download/1.4.0/rustdesk-1.4.0-x86_64.dmg",
-        )
-        .expect("valid GitHub release asset URL");
+        let (owner, repo) = update_github_owner_repo();
+        let url = format!(
+            "https://github.com/{owner}/{repo}/releases/download/tri-build-1.5.3-daccd463e/rustdesk-1.5.3-aarch64.dmg"
+        );
+        let file = get_update_download_file_from_url(&url).expect("valid GitHub release asset URL");
 
         assert_eq!(
             file.file_name().and_then(|name| name.to_str()),
-            Some("rustdesk-1.4.0-x86_64.dmg")
+            Some("rustdesk-1.5.3-aarch64.dmg")
         );
     }
 
     #[test]
     fn update_download_file_rejects_untrusted_or_malformed_urls() {
+        let (owner, repo) = update_github_owner_repo();
         for url in [
-            "http://github.com/rustdesk/rustdesk/releases/download/1/rustdesk.exe",
-            "https://example.com/rustdesk.exe",
-            "https://github.com/other/project/releases/download/1/rustdesk.exe",
-            "https://github.com/rustdesk/rustdesk/releases/download/1/",
-            "https://github.com/rustdesk/rustdesk/releases/download/1/nested/rustdesk.exe",
-            "https://github.com/rustdesk/rustdesk/releases/download/1/C:rustdesk.exe",
-            "https://user@github.com/rustdesk/rustdesk/releases/download/1/rustdesk.exe",
-            "https://github.com:443/rustdesk/rustdesk/releases/download/1/rustdesk.exe",
-            "https://github.com/rustdesk/rustdesk/releases/download/1/rustdesk.exe?download=1",
-            "https://github.com/rustdesk/rustdesk/releases/download/1/rustdesk.exe#download",
-            "not a url",
+            format!("http://github.com/{owner}/{repo}/releases/download/1/rustdesk.exe"),
+            "https://example.com/rustdesk.exe".to_owned(),
+            "https://github.com/other/project/releases/download/1/rustdesk.exe".to_owned(),
+            format!("https://github.com/{owner}/{repo}/releases/download/1/"),
+            format!("https://github.com/{owner}/{repo}/releases/download/1/nested/rustdesk.exe"),
+            format!("https://github.com/{owner}/{repo}/releases/download/1/C:rustdesk.exe"),
+            format!("https://user@github.com/{owner}/{repo}/releases/download/1/rustdesk.exe"),
+            format!("https://github.com:443/{owner}/{repo}/releases/download/1/rustdesk.exe"),
+            format!("https://github.com/{owner}/{repo}/releases/download/1/rustdesk.exe?download=1"),
+            format!("https://github.com/{owner}/{repo}/releases/download/1/rustdesk.exe#download"),
+            "not a url".to_owned(),
         ] {
-            assert!(get_update_download_file_from_url(url).is_none(), "{url}");
+            assert!(get_update_download_file_from_url(&url).is_none(), "{url}");
         }
     }
 }

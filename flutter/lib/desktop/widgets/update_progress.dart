@@ -8,12 +8,63 @@ import 'package:get/get.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 const _eventKeyUpdateMe = 'update-me';
+int _manualUpdateCheckSeq = 0;
+
+Future<Map<String, dynamic>> checkForUpdatesManually({
+  Duration timeout = const Duration(seconds: 20),
+}) async {
+  final handlerName = 'manual_software_update_check_${++_manualUpdateCheckSeq}';
+  final completer = Completer<Map<String, dynamic>>();
+  platformFFI.registerEventHandler(
+    kCheckSoftwareUpdateFinish,
+    handlerName,
+    (Map<String, dynamic> evt) async {
+      if (!completer.isCompleted) {
+        completer.complete(Map<String, dynamic>.from(evt));
+      }
+    },
+    replace: true,
+  );
+  try {
+    await bind.mainSetCommon(key: 'check-software-update', value: '');
+    return await completer.future.timeout(
+      timeout,
+      onTimeout: () => {
+        'status': 'error',
+        'url': '',
+        'error': 'Timeout',
+      },
+    );
+  } catch (error) {
+    return {
+      'status': 'error',
+      'url': '',
+      'error': error.toString(),
+    };
+  } finally {
+    // Defer removal past native_model.tryHandle's active map-value iteration.
+    Timer.run(() {
+      platformFFI.unregisterEventHandler(
+          kCheckSoftwareUpdateFinish, handlerName);
+    });
+  }
+}
 
 Future<void> _handleUpdateMe(
     String releasePageUrl, Map<String, dynamic> evt) async {
   platformFFI.unregisterEventHandler(_eventKeyUpdateMe, _eventKeyUpdateMe);
   if (evt.containsKey('error')) {
     _showUpdateError(releasePageUrl, evt['error'] as String);
+    return;
+  }
+  if (isAndroid && evt['apk_path'] is String) {
+    final apkPath = evt['apk_path'] as String;
+    try {
+      await platformFFI.invokeMethodWithResult<String>('install_apk', apkPath);
+      gFFI.dialogManager.dismissAll();
+    } catch (error) {
+      _showUpdateError(releasePageUrl, error.toString());
+    }
   }
 }
 
@@ -288,17 +339,42 @@ class UpdateProgressState extends State<UpdateProgress> {
     );
   }
 
+  String _formatBytes(int bytes) {
+    const mb = 1024 * 1024;
+    if (bytes >= mb) {
+      return '${(bytes / mb).toStringAsFixed(1)} MB';
+    }
+    return '${(bytes / 1024).toStringAsFixed(0)} KB';
+  }
+
   @override
   Widget build(BuildContext context) {
     getValue() => _totalSize == null
         ? 0.0
-        : (_totalSize == 0 ? 1.0 : _downloadedSize / _totalSize!);
-    return LinearProgressIndicator(
-      value: getValue(),
-      minHeight: 20,
-      borderRadius: BorderRadius.circular(5),
-      backgroundColor: Colors.grey[300],
-      valueColor: const AlwaysStoppedAnimation<Color>(Colors.blue),
+        : (_totalSize == 0 ? 1.0 : (_downloadedSize / _totalSize!).clamp(0.0, 1.0));
+    final progress = getValue();
+    final pct = (progress * 100).toStringAsFixed(0);
+    final sizeText = _totalSize != null && _totalSize! > 0
+        ? '$pct% (${_formatBytes(_downloadedSize)} / ${_formatBytes(_totalSize!)})'
+        : _formatBytes(_downloadedSize);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        LinearProgressIndicator(
+          value: progress,
+          minHeight: 20,
+          borderRadius: BorderRadius.circular(5),
+          backgroundColor: Colors.grey[300],
+          valueColor: const AlwaysStoppedAnimation<Color>(Colors.blue),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          sizeText,
+          textAlign: TextAlign.center,
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+      ],
     );
   }
 }

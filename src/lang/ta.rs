@@ -973,5 +973,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Multi-monitor", ""),
         ("Identity & permissions", ""),
         ("One-time actions", ""),
+        ("Check for updates", ""),
+        ("Checking for updates...", ""),
+        ("Already up to date", ""),
 ].iter().cloned().collect();
 }

@@ -9,6 +9,7 @@ use std::{
 use serde_json::{json, Map, Value};
 
 use base::{config::keys, message_proto::*};
+use chrono::DateTime;
 #[cfg(not(target_os = "ios"))]
 use hbb_common::whoami;
 use hbb_common::{
@@ -1066,6 +1067,29 @@ pub fn is_modifier(evt: &KeyEvent) -> bool {
     }
 }
 
+pub(crate) const BUILD_COMMIT: &str = match option_env!("RUSTDESK_BUILD_COMMIT") {
+    Some(v) => v,
+    None => "",
+};
+
+const UPDATE_REPO_RAW: &str = match option_env!("RUSTDESK_UPDATE_REPO") {
+    Some(v) if !v.is_empty() => v,
+    _ => "eaiu/rustdesk",
+};
+
+pub(crate) fn update_github_owner_repo() -> (&'static str, &'static str) {
+    UPDATE_REPO_RAW
+        .split_once('/')
+        .filter(|(owner, repo)| !owner.is_empty() && !repo.is_empty() && !repo.contains('/'))
+        .unwrap_or(("eaiu", "rustdesk"))
+}
+
+pub(crate) fn build_commit_timestamp() -> i64 {
+    option_env!("RUSTDESK_BUILD_COMMIT_TIMESTAMP")
+        .and_then(|s| s.parse::<i64>().ok())
+        .unwrap_or(0)
+}
+
 pub fn check_software_update() {
     if is_custom_client() {
         return;
@@ -1074,6 +1098,23 @@ pub fn check_software_update() {
     if config::option2bool(keys::OPTION_ENABLE_CHECK_UPDATE, &opt) {
         std::thread::spawn(move || allow_err!(do_check_software_update()));
     }
+}
+
+pub fn check_software_update_manual() {
+    if is_custom_client() {
+        notify_software_update_check_result("", "latest", "", None);
+        return;
+    }
+    std::thread::spawn(move || allow_err!(do_check_software_update()));
+}
+
+pub(crate) fn parse_tri_build_release_id(release_id: &str) -> Option<(&str, &str)> {
+    let rest = release_id.strip_prefix("tri-build-")?;
+    let (version, sha) = rest.rsplit_once('-')?;
+    if sha.len() < 7 || sha.len() > 40 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some((version, sha))
 }
 
 pub(crate) fn release_id_from_update_url(update_url: &str) -> ResultType<String> {
@@ -1105,9 +1146,14 @@ pub(crate) fn release_id_from_update_url(update_url: &str) -> ResultType<String>
         bail!("Update URL has no path: {}", update_url);
     };
     let segments = segments.collect::<Vec<_>>();
+    let (expected_owner, expected_repo) = update_github_owner_repo();
     let release_id = match segments.as_slice() {
-        ["rustdesk", "rustdesk", "releases", "tag", release_id] => *release_id,
-        ["rustdesk", "rustdesk", "releases", "tag", release_id, ""] => *release_id,
+        [owner, repo, "releases", "tag", release_id]
+        | [owner, repo, "releases", "tag", release_id, ""]
+            if *owner == expected_owner && *repo == expected_repo =>
+        {
+            *release_id
+        }
         _ => bail!(
             "Update URL is not a RustDesk release tag URL: {}",
             update_url
@@ -1136,8 +1182,7 @@ pub(crate) fn url_has_explicit_port(raw_url: &str) -> bool {
     host_port.rsplit_once(':').is_some()
 }
 
-pub(crate) fn display_version_from_release_id(release_id: &str) -> ResultType<String> {
-    let display_version = release_id.strip_prefix('v').unwrap_or(release_id);
+fn validate_semver_display_version(display_version: &str, release_id: &str) -> ResultType<String> {
     let segments = display_version.split('.').collect::<Vec<_>>();
     if segments.len() != 3
         || segments.iter().any(|segment| {
@@ -1146,7 +1191,7 @@ pub(crate) fn display_version_from_release_id(release_id: &str) -> ResultType<St
                 || segment.parse::<u16>().is_err()
         })
     {
-        bail!("Release id is not a stable display version: {}", release_id);
+        bail!("Release id is not a valid display version: {}", release_id);
     }
     if get_version_number(display_version) <= 0 {
         bail!("Release id has invalid display version: {}", release_id);
@@ -1154,54 +1199,251 @@ pub(crate) fn display_version_from_release_id(release_id: &str) -> ResultType<St
     Ok(display_version.to_owned())
 }
 
+pub(crate) fn display_version_from_release_id(release_id: &str) -> ResultType<String> {
+    if let Some((version, _sha)) = parse_tri_build_release_id(release_id) {
+        return validate_semver_display_version(version, release_id);
+    }
+    let display_version = release_id.strip_prefix('v').unwrap_or(release_id);
+    validate_semver_display_version(display_version, release_id)
+}
+
 fn clear_software_update_url() {
     let mut update_url = SOFTWARE_UPDATE_URL.lock().unwrap();
     *update_url = String::new();
 }
 
-fn process_software_update_check_response(bytes: Bytes) -> ResultType<()> {
-    let resp: hbb_common::VersionCheckResponse = serde_json::from_slice(&bytes)?;
-    let response_url = resp.url;
-    let release_id = release_id_from_update_url(&response_url)?;
-    let latest_release_version = display_version_from_release_id(&release_id)?;
-
-    if get_version_number(&latest_release_version) > get_version_number(crate::VERSION) {
-        #[cfg(feature = "flutter")]
-        {
-            let mut m = HashMap::new();
-            m.insert("name", "check_software_update_finish");
-            m.insert("url", &response_url);
-            if let Ok(data) = serde_json::to_string(&m) {
-                let _ = crate::flutter::push_global_event(crate::flutter::APP_TYPE_MAIN, data);
-            }
+#[cfg(any(target_os = "android", target_os = "ios", feature = "flutter"))]
+fn notify_software_update_check_result(
+    url: &str,
+    status: &str,
+    version: &str,
+    error: Option<&str>,
+) {
+    let mut payload = json!({
+        "name": "check_software_update_finish",
+        "url": url,
+        "status": status,
+        "version": version,
+    });
+    if let Some(err) = error {
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("error".to_owned(), Value::String(err.to_owned()));
         }
-        *SOFTWARE_UPDATE_URL.lock().unwrap() = response_url;
+    }
+    let _ = crate::flutter::push_global_event(crate::flutter::APP_TYPE_MAIN, payload.to_string());
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios", feature = "flutter")))]
+fn notify_software_update_check_result(
+    _url: &str,
+    _status: &str,
+    _version: &str,
+    _error: Option<&str>,
+) {
+}
+
+#[derive(serde_derive::Deserialize)]
+struct GitHubReleaseAsset {
+    name: String,
+}
+
+#[derive(serde_derive::Deserialize)]
+struct GitHubReleaseItem {
+    tag_name: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    published_at: Option<String>,
+    #[serde(default)]
+    assets: Vec<GitHubReleaseAsset>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SelectedRelease {
+    tag_name: String,
+    display_version: String,
+    published_at: Option<String>,
+    published_ts: i64,
+}
+
+fn expected_update_asset_exts() -> &'static [&'static str] {
+    #[cfg(target_os = "macos")]
+    {
+        &[".dmg"]
+    }
+    #[cfg(target_os = "windows")]
+    {
+        &[".exe", ".msi"]
+    }
+    #[cfg(target_os = "android")]
+    {
+        &[".apk"]
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "android")))]
+    {
+        &[]
+    }
+}
+
+fn select_latest_github_release(
+    bytes: &[u8],
+    required_asset_exts: &[&str],
+) -> ResultType<Option<SelectedRelease>> {
+    let releases: Vec<GitHubReleaseItem> = serde_json::from_slice(bytes)?;
+    let mut best: Option<(i64, i64, SelectedRelease)> = None;
+    for release in releases {
+        if release.draft {
+            continue;
+        }
+        let Ok(display_version) = display_version_from_release_id(&release.tag_name) else {
+            continue;
+        };
+        let has_metadata = release
+            .assets
+            .iter()
+            .any(|asset| asset.name == "rustdesk-update.json");
+        let has_sig = release
+            .assets
+            .iter()
+            .any(|asset| asset.name == "rustdesk-update.json.sig");
+        if !(has_metadata && has_sig) {
+            continue;
+        }
+        if !required_asset_exts.is_empty()
+            && !release.assets.iter().any(|asset| {
+                required_asset_exts
+                    .iter()
+                    .any(|ext| asset.name.ends_with(ext))
+            })
+        {
+            continue;
+        }
+        let published_ts = release
+            .published_at
+            .as_deref()
+            .and_then(|ts| DateTime::parse_from_rfc3339(ts).ok())
+            .map(|dt| dt.timestamp())
+            .unwrap_or(0);
+        let ver_num = get_version_number(&display_version);
+        let candidate = SelectedRelease {
+            tag_name: release.tag_name,
+            display_version,
+            published_at: release.published_at,
+            published_ts,
+        };
+        let replace = match &best {
+            None => true,
+            Some((best_ver, best_ts, _)) => (ver_num, published_ts) > (*best_ver, *best_ts),
+        };
+        if replace {
+            best = Some((ver_num, published_ts, candidate));
+        }
+    }
+    Ok(best.map(|(_, _, item)| item))
+}
+
+fn is_same_commit(a: &str, b: &str) -> bool {
+    let a = a.trim();
+    let b = b.trim();
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    let a_lower = a.to_ascii_lowercase();
+    let b_lower = b.to_ascii_lowercase();
+    a_lower == b_lower || a_lower.starts_with(&b_lower) || b_lower.starts_with(&a_lower)
+}
+
+fn is_release_newer(
+    release_id: &str,
+    published_at: Option<&str>,
+    current_version: &str,
+    current_commit: &str,
+    current_commit_ts: i64,
+) -> ResultType<bool> {
+    let latest_version = display_version_from_release_id(release_id)?;
+    let latest_num = get_version_number(&latest_version);
+    let current_num = get_version_number(current_version);
+    if latest_num > current_num {
+        return Ok(true);
+    }
+    if latest_num < current_num {
+        return Ok(false);
+    }
+    let Some((_ver, latest_sha)) = parse_tri_build_release_id(release_id) else {
+        return Ok(false);
+    };
+    if is_same_commit(latest_sha, current_commit) {
+        return Ok(false);
+    }
+    if current_commit_ts > 0 {
+        let published_ts = published_at
+            .and_then(|ts| DateTime::parse_from_rfc3339(ts).ok())
+            .map(|dt| dt.timestamp())
+            .unwrap_or(0);
+        return Ok(published_ts > current_commit_ts);
+    }
+    Ok(true)
+}
+
+fn process_software_update_check_response(bytes: Bytes) -> ResultType<()> {
+    let Some(selected) = select_latest_github_release(&bytes, expected_update_asset_exts())? else {
+        clear_software_update_url();
+        notify_software_update_check_result("", "latest", "", None);
+        return Ok(());
+    };
+    let (owner, repo) = update_github_owner_repo();
+    let response_url = format!(
+        "https://github.com/{}/{}/releases/tag/{}",
+        owner, repo, selected.tag_name
+    );
+    let release_id = release_id_from_update_url(&response_url)?;
+
+    if is_release_newer(
+        &release_id,
+        selected.published_at.as_deref(),
+        crate::VERSION,
+        BUILD_COMMIT,
+        build_commit_timestamp(),
+    )? {
+        *SOFTWARE_UPDATE_URL.lock().unwrap() = response_url.clone();
+        notify_software_update_check_result(&response_url, "available", &release_id, None);
     } else {
         clear_software_update_url();
+        notify_software_update_check_result("", "latest", "", None);
     }
     Ok(())
 }
 
-// No need to check `danger_accept_invalid_cert` for now.
-// Because the url is always `https://api.rustdesk.com/version/latest`.
 #[tokio::main(flavor = "current_thread")]
 pub async fn do_check_software_update() -> hbb_common::ResultType<()> {
-    let (request, url) =
-        hbb_common::version_check_request(hbb_common::VER_TYPE_RUSTDESK_CLIENT.to_string());
+    let (owner, repo) = update_github_owner_repo();
+    let url = format!("https://api.github.com/repos/{owner}/{repo}/releases?per_page=15");
+    let user_agent = format!("RustDesk/{}", crate::VERSION);
     let proxy_conf = Config::get_socks();
     let tls_url = get_url_for_tls(&url, &proxy_conf);
     let tls_type = get_cached_tls_type(tls_url);
     let is_tls_not_cached = tls_type.is_none();
     let tls_type = tls_type.unwrap_or(TlsType::Rustls);
     let client = create_http_client_async(tls_type, false);
-    let latest_release_response: ResultType<_> = match client.post(&url).json(&request).send().await
+    let latest_release_response: ResultType<_> = match client
+        .get(&url)
+        .header("User-Agent", &user_agent)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
     {
         Ok(resp) => Ok((tls_type, resp)),
         Err(err) => {
             if is_tls_not_cached && err.is_request() {
                 let tls_type = TlsType::NativeTls;
                 let client = create_http_client_async(tls_type, false);
-                match client.post(&url).json(&request).send().await {
+                match client
+                    .get(&url)
+                    .header("User-Agent", &user_agent)
+                    .header("Accept", "application/vnd.github+json")
+                    .send()
+                    .await
+                {
                     Ok(resp) => Ok((tls_type, resp)),
                     Err(err) => Err(err.into()),
                 }
@@ -1225,8 +1467,9 @@ pub async fn do_check_software_update() -> hbb_common::ResultType<()> {
         Err(err) => Err(err),
     };
     let result = response_bytes.and_then(process_software_update_check_response);
-    if result.is_err() {
+    if let Err(ref err) = result {
         clear_software_update_url();
+        notify_software_update_check_result("", "error", "", Some(&err.to_string()));
     }
     result
 }
@@ -3654,5 +3897,94 @@ mod tests {
         // `decode_id_pk` is the same blob minus the fingerprint, so the field is invisible to
         // non-WebRTC handshakes.
         assert_eq!(decode_id_pk(&signed, &pk).unwrap(), (id, their_pk));
+    }
+
+    #[test]
+    fn test_tri_build_release_parsing_and_selection() {
+        let (owner, repo) = update_github_owner_repo();
+        let url = format!("https://github.com/{owner}/{repo}/releases/tag/tri-build-1.5.3-daccd463e");
+        assert_eq!(
+            release_id_from_update_url(&url).unwrap(),
+            "tri-build-1.5.3-daccd463e"
+        );
+        assert_eq!(
+            display_version_from_release_id("tri-build-1.5.3-daccd463e").unwrap(),
+            "1.5.3"
+        );
+        assert!(display_version_from_release_id("deps-vcpkg-9e593bb18e").is_err());
+        assert!(release_id_from_update_url(
+            "https://github.com/other/repo/releases/tag/tri-build-1.5.3-daccd463e"
+        )
+        .is_err());
+
+        let releases_json = serde_json::json!([
+            {
+                "tag_name": "deps-vcpkg-9e593bb18e",
+                "draft": false,
+                "published_at": "2026-12-07T10:00:00Z",
+                "assets": [{"name": "rustdesk-update.json"}, {"name": "rustdesk-update.json.sig"}]
+            },
+            {
+                "tag_name": "tri-build-1.5.3-aaaaaaaaa",
+                "draft": false,
+                "published_at": "2026-12-05T10:00:00Z",
+                "assets": [
+                    {"name": "rustdesk-1.5.3-aarch64.dmg"},
+                    {"name": "rustdesk-update.json"},
+                    {"name": "rustdesk-update.json.sig"}
+                ]
+            },
+            {
+                "tag_name": "tri-build-1.5.3-bbbbbbbbb",
+                "draft": false,
+                "published_at": "2026-12-07T12:00:00Z",
+                "assets": [
+                    {"name": "rustdesk-1.5.3-aarch64.dmg"},
+                    {"name": "rustdesk-update.json"},
+                    {"name": "rustdesk-update.json.sig"}
+                ]
+            },
+            {
+                "tag_name": "tri-build-1.5.3-ccccccccc",
+                "draft": false,
+                "published_at": "2026-12-08T12:00:00Z",
+                "assets": [{"name": "rustdesk-1.5.3-aarch64.dmg"}]
+            }
+        ]);
+        let selected =
+            select_latest_github_release(&serde_json::to_vec(&releases_json).unwrap(), &[".dmg"])
+                .unwrap()
+                .expect("should pick newest signed release with dmg");
+        assert_eq!(selected.tag_name, "tri-build-1.5.3-bbbbbbbbb");
+
+        // Higher semver is newer.
+        assert!(is_release_newer("1.5.4", None, "1.5.3", "aaaaaaaaa", 1_796_464_800).unwrap());
+        // Same commit SHA is not newer.
+        assert!(!is_release_newer(
+            "tri-build-1.5.3-bbbbbbbbb",
+            Some("2026-12-07T12:00:00Z"),
+            "1.5.3",
+            "bbbbbbbbb",
+            1_796_000_000
+        )
+        .unwrap());
+        // Newer published release with different SHA is newer.
+        assert!(is_release_newer(
+            "tri-build-1.5.3-bbbbbbbbb",
+            Some("2026-12-07T12:00:00Z"),
+            "1.5.3",
+            "aaaaaaaaa",
+            1_796_000_000
+        )
+        .unwrap());
+        // Local dev commit newer than latest release does not trigger downgrade.
+        assert!(!is_release_newer(
+            "tri-build-1.5.3-bbbbbbbbb",
+            Some("2026-12-07T12:00:00Z"),
+            "1.5.3",
+            "dddddddd0",
+            1_800_000_000
+        )
+        .unwrap());
     }
 }

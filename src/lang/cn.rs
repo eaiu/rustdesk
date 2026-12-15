@@ -973,5 +973,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Multi-monitor", "多显示器"),
         ("Identity & permissions", "身份与权限"),
         ("One-time actions", "一次性操作"),
+        ("Check for updates", "检查更新"),
+        ("Checking for updates...", "正在检查更新..."),
+        ("Already up to date", "已是最新版本"),
 ].iter().cloned().collect();
 }

@@ -15,6 +15,7 @@ import 'package:flutter_hbb/common/widgets/keyboard_shortcuts/page_body.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_keyboard_shortcuts_page.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
 import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
+import 'package:flutter_hbb/desktop/widgets/update_progress.dart';
 import 'package:flutter_hbb/mobile/widgets/dialog.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/printer_model.dart';
@@ -2850,99 +2851,198 @@ class _About extends StatefulWidget {
 }
 
 class _AboutState extends State<_About> {
+  late final Future<Map<String, String>> _aboutFuture;
+  final ScrollController _scrollController = ScrollController();
+  bool _checkingUpdate = false;
+  String _updateStatus = '';
+  String _updateUrl = '';
+  String _updateVersion = '';
+  String _updateError = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _aboutFuture = _loadAboutData();
+  }
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  Future<Map<String, String>> _loadAboutData() async {
+    final license = await bind.mainGetLicense();
+    final version = await bind.mainGetVersion();
+    final buildDate = await bind.mainGetBuildDate();
+    final buildCommit =
+        isWeb ? '' : await bind.mainGetCommon(key: 'build-commit');
+    final fingerprint = await bind.mainGetFingerprint();
+    final myId = await bind.mainGetMyId();
+    return {
+      'license': license,
+      'version': version,
+      'buildDate': buildDate,
+      'buildCommit': buildCommit,
+      'fingerprint': fingerprint,
+      'myId': myId,
+    };
+  }
+
+  Future<void> _onCheckForUpdates() async {
+    if (_checkingUpdate) return;
+    setState(() {
+      _checkingUpdate = true;
+      _updateStatus = '';
+      _updateUrl = '';
+      _updateVersion = '';
+      _updateError = '';
+    });
+    final result = await checkForUpdatesManually();
+    if (!mounted) return;
+    setState(() {
+      _checkingUpdate = false;
+      _updateStatus = (result['status'] ?? '').toString();
+      _updateUrl = (result['url'] ?? '').toString();
+      _updateVersion = (result['version'] ?? '').toString();
+      _updateError = (result['error'] ?? '').toString();
+    });
+  }
+
+  Widget _buildCheckUpdateRow() {
+    final isToUpdate = (isWindows || isMacOS) && bind.mainIsInstalled();
+    return Wrap(
+      spacing: 12,
+      runSpacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        OutlinedButton(
+          onPressed: _checkingUpdate ? null : _onCheckForUpdates,
+          child: _checkingUpdate
+              ? Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(translate('Checking for updates...')),
+                  ],
+                )
+              : Text(translate('Check for updates')),
+        ),
+        if (_updateStatus == 'available' && _updateUrl.isNotEmpty) ...[
+          if (_updateVersion.isNotEmpty)
+            Text('${translate('Version')}: $_updateVersion'),
+          ElevatedButton(
+            onPressed: () {
+              if (isToUpdate) {
+                handleUpdate(_updateUrl);
+              } else {
+                launchUrl(Uri.parse(_updateUrl));
+              }
+            },
+            child: Text(translate(isToUpdate ? 'Update' : 'Download')),
+          ),
+        ] else if (_updateStatus == 'latest')
+          Text(translate('Already up to date'))
+        else if (_updateStatus == 'error')
+          Text(
+            _updateError.isNotEmpty ? _updateError : translate('Error'),
+            style: TextStyle(color: Theme.of(context).colorScheme.error),
+          ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    return futureBuilder(future: () async {
-      final license = await bind.mainGetLicense();
-      final version = await bind.mainGetVersion();
-      final buildDate = await bind.mainGetBuildDate();
-      final fingerprint = await bind.mainGetFingerprint();
-      final myId = await bind.mainGetMyId();
-      return {
-        'license': license,
-        'version': version,
-        'buildDate': buildDate,
-        'fingerprint': fingerprint,
-        'myId': myId
-      };
-    }(), hasData: (data) {
-      final license = data['license'].toString();
-      final version = data['version'].toString();
-      final buildDate = data['buildDate'].toString();
-      final fingerprint = data['fingerprint'].toString();
-      final myId = data['myId'].toString();
-      const linkStyle = TextStyle(decoration: TextDecoration.underline);
-      final scrollController = ScrollController();
-      return SingleChildScrollView(
-        controller: scrollController,
-        child: _Card(title: translate('About RustDesk'), children: [
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const SizedBox(
-                height: 8.0,
-              ),
-              SelectionArea(
-                  child: Text('${translate('Version')}: $version')
-                      .marginSymmetric(vertical: 4.0)),
-              SelectionArea(
-                  child: Text('${translate('Build Date')}: $buildDate')
-                      .marginSymmetric(vertical: 4.0)),
-              if (!isWeb)
-                SelectionArea(
-                    child: Text('${translate('Fingerprint')}: $fingerprint')
-                        .marginSymmetric(vertical: 4.0)),
-              SelectionArea(
-                  child: Text('${translate('ID')}: $myId')
-                      .marginSymmetric(vertical: 4.0)),
-              InkWell(
-                  onTap: () {
-                    launchUrlString('https://rustdesk.com/privacy.html');
-                  },
-                  child: Text(
-                    translate('Privacy Statement'),
-                    style: linkStyle,
-                  ).marginSymmetric(vertical: 4.0)),
-              InkWell(
-                  onTap: () {
-                    launchUrlString('https://rustdesk.com');
-                  },
-                  child: Text(
-                    translate('Website'),
-                    style: linkStyle,
-                  ).marginSymmetric(vertical: 4.0)),
-              Container(
-                decoration: const BoxDecoration(color: Color(0xFF2c8cff)),
-                padding:
-                    const EdgeInsets.symmetric(vertical: 24, horizontal: 8),
-                child: SelectionArea(
-                    child: Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Copyright © ${DateTime.now().toString().substring(0, 4)} Purslane Tech Pte. Ltd.\n$license',
-                            style: const TextStyle(color: Colors.white),
+    return futureBuilder(
+        future: _aboutFuture,
+        hasData: (data) {
+          final license = data['license'].toString();
+          final version = data['version'].toString();
+          final buildDate = data['buildDate'].toString();
+          final buildCommit = data['buildCommit'].toString();
+          final versionText =
+              buildCommit.isNotEmpty ? '$version ($buildCommit)' : version;
+          final fingerprint = data['fingerprint'].toString();
+          final myId = data['myId'].toString();
+          const linkStyle = TextStyle(decoration: TextDecoration.underline);
+          return SingleChildScrollView(
+            controller: _scrollController,
+            child: _Card(title: translate('About RustDesk'), children: [
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const SizedBox(
+                    height: 8.0,
+                  ),
+                  SelectionArea(
+                      child: Text('${translate('Version')}: $versionText')
+                          .marginSymmetric(vertical: 4.0)),
+                  SelectionArea(
+                      child: Text('${translate('Build Date')}: $buildDate')
+                          .marginSymmetric(vertical: 4.0)),
+                  if (!isWeb && !bind.isCustomClient())
+                    _buildCheckUpdateRow().marginSymmetric(vertical: 6.0),
+                  if (!isWeb)
+                    SelectionArea(
+                        child: Text('${translate('Fingerprint')}: $fingerprint')
+                            .marginSymmetric(vertical: 4.0)),
+                  SelectionArea(
+                      child: Text('${translate('ID')}: $myId')
+                          .marginSymmetric(vertical: 4.0)),
+                  InkWell(
+                      onTap: () {
+                        launchUrlString('https://rustdesk.com/privacy.html');
+                      },
+                      child: Text(
+                        translate('Privacy Statement'),
+                        style: linkStyle,
+                      ).marginSymmetric(vertical: 4.0)),
+                  InkWell(
+                      onTap: () {
+                        launchUrlString('https://rustdesk.com');
+                      },
+                      child: Text(
+                        translate('Website'),
+                        style: linkStyle,
+                      ).marginSymmetric(vertical: 4.0)),
+                  Container(
+                    decoration: const BoxDecoration(color: Color(0xFF2c8cff)),
+                    padding:
+                        const EdgeInsets.symmetric(vertical: 24, horizontal: 8),
+                    child: SelectionArea(
+                        child: Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Copyright © ${DateTime.now().toString().substring(0, 4)} Purslane Tech Pte. Ltd.\n$license',
+                                style: const TextStyle(color: Colors.white),
+                              ),
+                              Text(
+                                translate('Slogan_tip'),
+                                style: TextStyle(
+                                    fontWeight: FontWeight.w800,
+                                    color: Colors.white),
+                              )
+                            ],
                           ),
-                          Text(
-                            translate('Slogan_tip'),
-                            style: TextStyle(
-                                fontWeight: FontWeight.w800,
-                                color: Colors.white),
-                          )
-                        ],
-                      ),
-                    ),
-                  ],
-                )),
-              ).marginSymmetric(vertical: 4.0)
-            ],
-          ).marginOnly(left: _kContentHMargin)
-        ]),
-      );
-    });
+                        ),
+                      ],
+                    )),
+                  ).marginSymmetric(vertical: 4.0)
+                ],
+              ).marginOnly(left: _kContentHMargin)
+            ]),
+          );
+        });
   }
 }
 

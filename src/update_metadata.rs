@@ -27,14 +27,24 @@ const METADATA_SCHEMA_VERSION: u32 = 1;
 const SIGNATURE_SCHEMA_VERSION: u32 = 1;
 const SIGNATURE_ALGORITHM: &str = "ed25519";
 
-const TRUSTED_UPDATE_KEYS: &[TrustedUpdateKey] = &[TrustedUpdateKey {
-    key_id: "2026-ed25519-main",
-    algorithm: SIGNATURE_ALGORITHM,
-    public_key: [
-        52, 214, 32, 65, 191, 134, 137, 75, 157, 74, 67, 221, 150, 161, 118, 215, 218, 35, 236,
-        156, 127, 120, 133, 156, 197, 141, 37, 22, 47, 106, 181, 177,
-    ],
-}];
+const TRUSTED_UPDATE_KEYS: &[TrustedUpdateKey] = &[
+    TrustedUpdateKey {
+        key_id: "2026-ed25519-main",
+        algorithm: SIGNATURE_ALGORITHM,
+        public_key: [
+            52, 214, 32, 65, 191, 134, 137, 75, 157, 74, 67, 221, 150, 161, 118, 215, 218, 35,
+            236, 156, 127, 120, 133, 156, 197, 141, 37, 22, 47, 106, 181, 177,
+        ],
+    },
+    TrustedUpdateKey {
+        key_id: "2026-ed25519-eaiu",
+        algorithm: SIGNATURE_ALGORITHM,
+        public_key: [
+            188, 2, 232, 133, 111, 178, 180, 134, 102, 87, 54, 29, 168, 225, 165, 85, 220, 190,
+            65, 219, 242, 175, 159, 197, 208, 160, 243, 166, 76, 189, 123, 137,
+        ],
+    },
+];
 
 #[derive(Deserialize)]
 struct UpdateMetadata {

@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/widgets/setting_widgets.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
+import 'package:flutter_hbb/desktop/widgets/update_progress.dart';
 import 'package:get/get.dart';
 import 'package:provider/provider.dart';
 import 'package:settings_ui/settings_ui.dart';
@@ -1270,27 +1271,117 @@ void showThemeSettings(OverlayDialogManager dialogManager) async {
 }
 
 void showAbout(OverlayDialogManager dialogManager) {
+  final buildCommit = isWeb ? '' : bind.mainGetCommonSync(key: 'build-commit');
+  final versionText =
+      buildCommit.isNotEmpty ? '$version ($buildCommit)' : version;
+  var checkingUpdate = false;
+  var updateStatus = '';
+  var updateUrl = '';
+  var updateVersion = '';
+  var updateError = '';
+  var closed = false;
   dialogManager.show((setState, close, context) {
+    final canCheckUpdate = !isWeb && !bind.isCustomClient() && !isIOS;
+    Future<void> onCheckUpdate() async {
+      if (checkingUpdate) return;
+      setState(() {
+        checkingUpdate = true;
+        updateStatus = '';
+        updateUrl = '';
+        updateVersion = '';
+        updateError = '';
+      });
+      final result = await checkForUpdatesManually();
+      if (closed) return;
+      setState(() {
+        checkingUpdate = false;
+        updateStatus = (result['status'] ?? '').toString();
+        updateUrl = (result['url'] ?? '').toString();
+        updateVersion = (result['version'] ?? '').toString();
+        updateError = (result['error'] ?? '').toString();
+      });
+    }
+
     return CustomAlertDialog(
       title: Text(translate('About RustDesk')),
-      content: Wrap(direction: Axis.vertical, spacing: 12, children: [
-        Text('Version: $version'),
-        InkWell(
-            onTap: () async {
-              const url = 'https://rustdesk.com/';
-              await launchUrl(Uri.parse(url));
-            },
-            child: Padding(
-              padding: EdgeInsets.symmetric(vertical: 8),
-              child: Text('rustdesk.com',
-                  style: TextStyle(
-                    decoration: TextDecoration.underline,
-                  )),
-            )),
-      ]),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('${translate('Version')}: $versionText'),
+          const SizedBox(height: 12),
+          InkWell(
+              onTap: () async {
+                const url = 'https://rustdesk.com/';
+                await launchUrl(Uri.parse(url));
+              },
+              child: Padding(
+                padding: EdgeInsets.symmetric(vertical: 8),
+                child: Text('rustdesk.com',
+                    style: TextStyle(
+                      decoration: TextDecoration.underline,
+                    )),
+              )),
+          if (canCheckUpdate) ...[
+            const SizedBox(height: 12),
+            OutlinedButton(
+              onPressed: checkingUpdate ? null : onCheckUpdate,
+              child: checkingUpdate
+                  ? Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(translate('Checking for updates...')),
+                      ],
+                    )
+                  : Text(translate('Check for updates')),
+            ),
+            if (updateStatus == 'available' && updateUrl.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (updateVersion.isNotEmpty)
+                    Text('${translate('Version')}: $updateVersion'),
+                  ElevatedButton(
+                    onPressed: () {
+                      closed = true;
+                      close();
+                      if (isAndroid) {
+                        handleUpdate(updateUrl);
+                      } else {
+                        launchUrl(Uri.parse(updateUrl));
+                      }
+                    },
+                    child: Text(translate(isAndroid ? 'Update' : 'Download')),
+                  ),
+                ],
+              ),
+            ] else if (updateStatus == 'latest') ...[
+              const SizedBox(height: 8),
+              Text(translate('Already up to date')),
+            ] else if (updateStatus == 'error') ...[
+              const SizedBox(height: 8),
+              Text(
+                updateError.isNotEmpty ? updateError : translate('Error'),
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+            ],
+          ],
+        ],
+      ),
       actions: [],
     );
-  }, clickMaskDismiss: true, backDismiss: true);
+  }, clickMaskDismiss: true, backDismiss: true).whenComplete(() {
+    closed = true;
+  });
 }
 
 class ScanButton extends StatelessWidget {
