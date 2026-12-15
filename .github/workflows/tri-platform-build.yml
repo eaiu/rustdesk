@@ -829,6 +829,16 @@ jobs:
           mkdir -p ./flutter/android/app/src/main/jniLibs/arm64-v8a
           cp ./target/aarch64-linux-android/release/liblibrustdesk.so ./flutter/android/app/src/main/jniLibs/arm64-v8a/librustdesk.so
 
+      - name: Cache Gradle dependencies
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('flutter/android/**/*.gradle*', 'flutter/android/gradle.properties', 'flutter/pubspec.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
       - name: Build Android APK
         shell: bash
         env:
@@ -845,7 +855,15 @@ jobs:
           cp "${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" ./flutter/android/app/src/main/jniLibs/arm64-v8a/
           cp ./target/aarch64-linux-android/release/liblibrustdesk.so ./flutter/android/app/src/main/jniLibs/arm64-v8a/librustdesk.so
           pushd flutter
-          flutter build apk --release --target-platform android-arm64 --split-per-abi
+          attempt=1
+          until flutter build apk --release --target-platform android-arm64 --split-per-abi; do
+            if [ "$attempt" -ge 3 ]; then
+              exit 1
+            fi
+            echo "flutter build apk failed (attempt ${attempt}/3), retrying in 20s..."
+            attempt=$((attempt + 1))
+            sleep 20
+          done
           mv build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "../rustdesk-${{ env.VERSION }}-aarch64.apk"
           popd
           mkdir -p signed-apk
@@ -1004,6 +1022,12 @@ jobs:
           echo "Resolved release tag: ${tag}"
           ls -lh ./release-assets
 
+      - name: Install Python 3.12 (for locked update metadata dependencies)
+        if: env.RUSTDESK_UPDATE_ED25519_SEED != ''
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
       - name: Generate and verify signed update metadata
         if: env.RUSTDESK_UPDATE_ED25519_SEED != ''
         shell: bash
@@ -1013,8 +1037,8 @@ jobs:
           VERSION: ${{ env.VERSION }}
         run: |
           set -euo pipefail
-          python3 -m pip install --quiet -r res/update/update_metadata_requirements.txt
-          python3 res/update/generate_update_metadata.py check-key --rust-source src/update_metadata.rs
+          python -m pip install --quiet --only-binary=:all: --require-hashes -r res/update/update_metadata_requirements.txt
+          python res/update/generate_update_metadata.py check-key --rust-source src/update_metadata.rs
 
           sign_args=()
           verify_args=()
@@ -1042,7 +1066,7 @@ jobs:
 
           published_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           base_url="https://github.com/${GITHUB_REPOSITORY}/releases/download"
-          python3 res/update/generate_update_metadata.py sign \
+          python res/update/generate_update_metadata.py sign \
             "${sign_args[@]}" \
             --version "${VERSION}" \
             --release-id "${RELEASE_TAG}" \
@@ -1052,7 +1076,7 @@ jobs:
             --metadata-out ./release-assets/rustdesk-update.json \
             --signature-out ./release-assets/rustdesk-update.json.sig
 
-          python3 res/update/generate_update_metadata.py verify \
+          python res/update/generate_update_metadata.py verify \
             --metadata ./release-assets/rustdesk-update.json \
             --signature ./release-assets/rustdesk-update.json.sig \
             "${verify_args[@]}" \
