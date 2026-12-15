@@ -93,7 +93,8 @@ extern "C" {
     ) -> *mut MyCGEvent;
     fn CGEventSetLocation(event: *mut MyCGEvent, location: CGPoint);
     fn CGEventSetFlags(event: *mut MyCGEvent, flags: CGEventFlags);
-    fn CGEventSetIntegerValueField(event: *mut MyCGEvent, field: CGEventField, value: i64);
+    #[cfg(test)]
+    fn CGEventGetIntegerValueField(event: *mut MyCGEvent, field: CGEventField) -> i64;
     fn CGEventSourceKeyState(stateID: i32, key: u16) -> bool;
     fn IsSecureEventInputEnabled() -> Boolean;
 }
@@ -788,33 +789,41 @@ impl Enigo {
         }
     }
 
-    /// Post a single dual-axis scroll event at the current cursor location.
-    pub fn mouse_scroll_xy(&mut self, dx: i32, dy: i32, is_track_pad: bool) {
-        let Some((wheel1, wheel2)) = compute_scroll_wheel_axes(dx, dy) else {
-            return;
-        };
+    fn create_scroll_wheel_event(
+        &self,
+        dx: i32,
+        dy: i32,
+        is_track_pad: bool,
+    ) -> Option<*mut MyCGEvent> {
+        let (wheel1, wheel2) = compute_scroll_wheel_axes(dx, dy)?;
         let units = if is_track_pad {
             ScrollUnit::Pixel as u32
         } else {
             ScrollUnit::Line as u32
         };
-        let (cur_x, cur_y) = self
-            .last_posted_mouse_point
-            .map(|(x, y, _)| (x, y))
-            .unwrap_or_else(Self::mouse_location);
-        let loc = CGPoint::new(cur_x as f64, cur_y as f64);
         unsafe {
             let mouse_ev = CGEventCreateScrollWheelEvent2(null_mut(), units, 2, wheel1, wheel2, 0);
-            if !mouse_ev.is_null() {
-                CGEventSetLocation(mouse_ev, loc);
-                if !self.ignore_flags {
-                    CGEventSetFlags(mouse_ev, self.flags);
-                }
-                CGEventSetIntegerValueField(
-                    mouse_ev,
-                    EventField::EVENT_SOURCE_USER_DATA,
-                    ENIGO_INPUT_EXTRA_VALUE,
-                );
+            if mouse_ev.is_null() {
+                return None;
+            }
+            if let Some((cur_x, cur_y, _)) = self.last_posted_mouse_point {
+                CGEventSetLocation(mouse_ev, CGPoint::new(cur_x as f64, cur_y as f64));
+            }
+            if !self.ignore_flags {
+                CGEventSetFlags(mouse_ev, self.flags);
+            }
+            // Leave EVENT_SOURCE_USER_DATA at 0: macOS drops synthetic HID scroll
+            // wheel events with non-zero user data, and privacy mode's event tap
+            // only blocks kCGEventSourceStateHIDSystemState (1), whereas NULL-source
+            // events carry state ID 0.
+            Some(mouse_ev)
+        }
+    }
+
+    /// Post a single dual-axis scroll event at the current cursor location.
+    pub fn mouse_scroll_xy(&mut self, dx: i32, dy: i32, is_track_pad: bool) {
+        if let Some(mouse_ev) = self.create_scroll_wheel_event(dx, dy, is_track_pad) {
+            unsafe {
                 CGEventPost(CGEventTapLocation::HID, mouse_ev);
                 CFRelease(mouse_ev as *const std::ffi::c_void);
             }
@@ -1051,5 +1060,36 @@ mod tests {
             compute_scroll_wheel_axes(i32::MIN, i32::MIN),
             Some((i32::MAX, i32::MAX))
         );
+    }
+
+    #[test]
+    fn scroll_wheel_event_leaves_source_user_data_zero_and_sets_axes() {
+        let enigo = Enigo::default();
+        for is_track_pad in [false, true] {
+            let ev = enigo
+                .create_scroll_wheel_event(2, -3, is_track_pad)
+                .expect("scroll wheel CGEvent");
+            unsafe {
+                let user_data =
+                    CGEventGetIntegerValueField(ev, EventField::EVENT_SOURCE_USER_DATA);
+                let state_id = CGEventGetIntegerValueField(ev, EventField::EVENT_SOURCE_STATE_ID);
+                let axis1 =
+                    CGEventGetIntegerValueField(ev, EventField::SCROLL_WHEEL_EVENT_DELTA_AXIS_1);
+                let axis2 =
+                    CGEventGetIntegerValueField(ev, EventField::SCROLL_WHEEL_EVENT_DELTA_AXIS_2);
+                CFRelease(ev as *const std::ffi::c_void);
+
+                assert_eq!(
+                    user_data, 0,
+                    "macOS drops synthetic HID scroll events with non-zero EVENT_SOURCE_USER_DATA"
+                );
+                // Privacy mode's event tap blocks kCGEventSourceStateHIDSystemState (1).
+                assert_ne!(state_id, 1);
+                if !is_track_pad {
+                    assert_eq!(axis1, 3);
+                    assert_eq!(axis2, -2);
+                }
+            }
+        }
     }
 }
