@@ -1214,5 +1214,55 @@ void main() {
       );
       expect(portraitDocked, const EdgeInsets.fromLTRB(6.0, 0.0, 8.0, 0.0));
     });
+
+    test('virtual desktop commands are available on macOS/Windows and hidden otherwise', () {
+      const macSnap = SessionCapabilitySnapshot(
+        connType: ConnType.defaultConn,
+        keyboardEnabled: true,
+        viewOnly: false,
+        peerPlatform: kPeerPlatformMacOS,
+      );
+      const winSnap = SessionCapabilitySnapshot(
+        connType: ConnType.defaultConn,
+        keyboardEnabled: true,
+        viewOnly: false,
+        peerPlatform: kPeerPlatformWindows,
+      );
+      const linuxSnap = SessionCapabilitySnapshot(
+        connType: ConnType.defaultConn,
+        keyboardEnabled: true,
+        viewOnly: false,
+        peerPlatform: kPeerPlatformLinux,
+      );
+      const viewOnlyMacSnap = SessionCapabilitySnapshot(
+        connType: ConnType.defaultConn,
+        keyboardEnabled: true,
+        viewOnly: true,
+        peerPlatform: kPeerPlatformMacOS,
+      );
+
+      expect(macSnap.supportsVirtualDesktopSwitch, isTrue);
+      expect(winSnap.supportsVirtualDesktopSwitch, isTrue);
+      expect(linuxSnap.supportsVirtualDesktopSwitch, isFalse);
+      expect(viewOnlyMacSnap.supportsVirtualDesktopSwitch, isFalse);
+
+      for (final id in [
+        kHudCommandDesktopPrev,
+        kHudCommandDesktopOverview,
+        kHudCommandDesktopNext,
+      ]) {
+        final desc = SessionCommandRegistry.byId(id)!;
+        expect(desc.evaluate(macSnap), isA<CommandAvailable>());
+        expect(desc.evaluate(winSnap), isA<CommandAvailable>());
+        expect(desc.evaluate(linuxSnap), isA<CommandHidden>());
+        expect(desc.evaluate(viewOnlyMacSnap), isA<CommandHidden>());
+      }
+
+      final hits = SessionCommandRegistry.search('diaoduzhongxin', macSnap);
+      expect(
+        hits.any((m) => m.descriptor.id == kHudCommandDesktopOverview),
+        isTrue,
+      );
+    });
   });
 }

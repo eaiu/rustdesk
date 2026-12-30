@@ -976,5 +976,10 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Check for updates", ""),
         ("Checking for updates...", ""),
         ("Already up to date", ""),
+        ("Previous desktop", ""),
+        ("Next desktop", ""),
+        ("Mission Control", ""),
+        ("Task View", ""),
+        ("Switch desktop", ""),
 ].iter().cloned().collect();
 }

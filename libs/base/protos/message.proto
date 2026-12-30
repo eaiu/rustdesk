@@ -293,6 +293,9 @@ enum ControlKey {
   Power = 79; // mainly used on mobile devices as controlled side
   CtrlAltDel = 100;
   LockScreen = 101;
+  DesktopPrev = 102;
+  DesktopNext = 103;
+  DesktopOverview = 104;
 }
 
 message KeyEvent {

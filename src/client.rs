@@ -5217,6 +5217,9 @@ lazy_static::lazy_static! {
         ("RShift", Key::ControlKey(ControlKey::RShift)),
         ("CTRL_ALT_DEL", Key::ControlKey(ControlKey::CtrlAltDel)),
         ("LOCK_SCREEN", Key::ControlKey(ControlKey::LockScreen)),
+        ("DESKTOP_PREV", Key::ControlKey(ControlKey::DesktopPrev)),
+        ("DESKTOP_NEXT", Key::ControlKey(ControlKey::DesktopNext)),
+        ("DESKTOP_OVERVIEW", Key::ControlKey(ControlKey::DesktopOverview)),
     ].iter().cloned().collect();
 }
 

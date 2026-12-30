@@ -123,6 +123,9 @@ const kHudCommandMobileVolUp = 'hud_mobile_vol_up';
 const kHudCommandMobileVolDown = 'hud_mobile_vol_down';
 const kHudCommandMobilePower = 'hud_mobile_power';
 const kHudCommandSwitchToFirstDisplay = 'hud_switch_to_first_display';
+const kHudCommandDesktopPrev = 'hud_desktop_prev';
+const kHudCommandDesktopNext = 'hud_desktop_next';
+const kHudCommandDesktopOverview = 'hud_desktop_overview';
 
 /// Descriptor for one always-visible active session state badge.
 class ActiveStatusBadgeDescriptor {
@@ -692,6 +695,50 @@ class SessionCommandRegistry {
       evaluate: (s) => (s.displaysCount > 1 && s.currentDisplay == kAllDisplayValue)
           ? const CommandAvailable()
           : const CommandHidden(),
+    ),
+    SessionCommandDescriptor(
+      id: kHudCommandDesktopPrev,
+      domain: CommandDomain.display,
+      boundary: CommandBoundary.host,
+      tier: CommandTier.tier1,
+      icon: Icons.chevron_left,
+      labelKey: 'Previous desktop',
+      searchAliases: ['previous desktop', 'prev desktop', 'space left', '上一桌面', '切换桌面'],
+      evaluate: (s) => s.supportsVirtualDesktopSwitch
+          ? const CommandAvailable()
+          : const CommandHidden.unsupported(),
+    ),
+    SessionCommandDescriptor(
+      id: kHudCommandDesktopOverview,
+      domain: CommandDomain.display,
+      boundary: CommandBoundary.host,
+      tier: CommandTier.tier1,
+      icon: Icons.grid_view_rounded,
+      labelKey: 'Switch desktop',
+      searchAliases: [
+        'mission control',
+        'task view',
+        'spaces',
+        'desktop overview',
+        '调度中心',
+        '任务视图',
+        '切换桌面',
+      ],
+      evaluate: (s) => s.supportsVirtualDesktopSwitch
+          ? const CommandAvailable()
+          : const CommandHidden.unsupported(),
+    ),
+    SessionCommandDescriptor(
+      id: kHudCommandDesktopNext,
+      domain: CommandDomain.display,
+      boundary: CommandBoundary.host,
+      tier: CommandTier.tier1,
+      icon: Icons.chevron_right,
+      labelKey: 'Next desktop',
+      searchAliases: ['next desktop', 'space right', '下一桌面', '切换桌面'],
+      evaluate: (s) => s.supportsVirtualDesktopSwitch
+          ? const CommandAvailable()
+          : const CommandHidden.unsupported(),
     ),
     SessionCommandDescriptor(
       id: kShortcutActionViewModeOriginal,
@@ -2019,6 +2066,9 @@ class SessionCommandRegistry {
     kShortcutActionSwitchDisplayNext: ['xianshiqi', 'xiayige', 'qiehuan'],
     kShortcutActionSwitchDisplayPrev: ['xianshiqi', 'shangyige', 'qiehuan'],
     kShortcutActionSwitchDisplayAll: ['quanbu', 'xianshiqi', 'hebing'],
+    kHudCommandDesktopPrev: ['shangyizhuomian', 'zhuomian', 'qiehuanzhuomian', 'kongjian'],
+    kHudCommandDesktopOverview: ['diaoduzhongxin', 'renwushitu', 'zhuomian', 'qiehuanzhuomian'],
+    kHudCommandDesktopNext: ['xiayizhuomian', 'zhuomian', 'qiehuanzhuomian', 'kongjian'],
     kShortcutActionViewModeOriginal: ['yuanshi', 'suofang', 'bili'],
     kShortcutActionViewModeAdaptive: ['zishiying', 'suofang', 'zsy'],
     kShortcutActionViewModeCustom: ['zidingyi', 'suofang', 'bili'],
@@ -2919,6 +2969,32 @@ class SessionCommandRegistry {
         if (ctx.fromShortcut || await confirmDanger()) {
           bind.sessionCtrlAltDel(sessionId: sessionId);
         }
+        break;
+      case kHudCommandDesktopPrev:
+      case kHudCommandDesktopNext:
+      case kHudCommandDesktopOverview:
+        if (ffi.connType != ConnType.defaultConn ||
+            ffiModel.viewOnly ||
+            !ffiModel.keyboard ||
+            (pi.platform != kPeerPlatformMacOS &&
+                pi.platform != kPeerPlatformWindows)) {
+          return;
+        }
+        final keyName = commandId == kHudCommandDesktopPrev
+            ? 'DESKTOP_PREV'
+            : (commandId == kHudCommandDesktopNext
+                ? 'DESKTOP_NEXT'
+                : 'DESKTOP_OVERVIEW');
+        bind.sessionInputKey(
+          sessionId: sessionId,
+          name: keyName,
+          down: true,
+          press: false,
+          alt: false,
+          ctrl: false,
+          shift: false,
+          command: false,
+        );
         break;
       case kShortcutActionSwitchSides:
         if (ffi.connType != ConnType.defaultConn ||

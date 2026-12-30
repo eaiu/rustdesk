@@ -881,6 +881,14 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                     onPressed: () => setState(
                                         () => _showGestureHelp = !_showGestureHelp),
                                   ),
+                                  if (gFFI.ffiModel.pi.platform ==
+                                          kPeerPlatformMacOS ||
+                                      gFFI.ffiModel.pi.platform ==
+                                          kPeerPlatformWindows)
+                                    _buildMobileDesktopSwitcher(
+                                      gFFI.ffiModel.pi.platform ==
+                                          kPeerPlatformMacOS,
+                                    ),
                                 ]) +
                       (isWeb
                           ? []
@@ -931,6 +939,65 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       !gFFI.ffiModel.isPeerAndroid &&
       !gFFI.canvasModel.cursorEmbedded &&
       !gFFI.inputModel.relativeMouseMode.value;
+
+  void _sendVirtualDesktopKey(String keyName) {
+    bind.sessionInputKey(
+      sessionId: sessionId,
+      name: keyName,
+      down: true,
+      press: false,
+      alt: false,
+      ctrl: false,
+      shift: false,
+      command: false,
+    );
+  }
+
+  Widget _buildMobileDesktopSwitcher(bool isMac) {
+    Widget item(IconData icon, String tooltip, String keyName) {
+      return Tooltip(
+        message: tooltip,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(16),
+          onTap: () => _sendVirtualDesktopKey(keyName),
+          child: SizedBox(
+            width: 34,
+            height: 34,
+            child: Icon(icon, size: 20, color: Colors.white),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 2),
+      decoration: BoxDecoration(
+        color: Colors.white.withOpacity(0.14),
+        borderRadius: BorderRadius.circular(18),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          item(
+            Icons.chevron_left,
+            translate('Previous desktop'),
+            'DESKTOP_PREV',
+          ),
+          item(
+            Icons.grid_view_rounded,
+            translate(isMac ? 'Mission Control' : 'Task View'),
+            'DESKTOP_OVERVIEW',
+          ),
+          item(
+            Icons.chevron_right,
+            translate('Next desktop'),
+            'DESKTOP_NEXT',
+          ),
+        ],
+      ),
+    );
+  }
 
   Widget getBodyForMobile() {
     return Container(

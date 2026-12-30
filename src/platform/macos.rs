@@ -142,6 +142,8 @@ extern "C" {
     fn CGAssociateMouseAndMouseCursorPosition(connected: BooleanT) -> CGError;
     fn MacLockScreenImmediate() -> bool;
     fn MacGetSessionLockState() -> i32;
+    fn MacOpenMissionControl() -> bool;
+    fn MacSwitchDesktop(next: bool) -> bool;
 }
 
 pub fn major_version() -> u32 {
@@ -937,6 +939,18 @@ pub fn lock_screen() {
         || unsafe { MacLockScreenImmediate() },
         lock_screen_cgsession_fallback,
     );
+}
+
+pub fn switch_desktop(next: bool) {
+    if !unsafe { MacSwitchDesktop(next) } {
+        log::warn!("Failed to switch macOS desktop (next={})", next);
+    }
+}
+
+pub fn open_desktop_overview() {
+    if !unsafe { MacOpenMissionControl() } {
+        log::warn!("Failed to open macOS Mission Control");
+    }
 }
 
 /// Starts the macOS system service IPC listener and the background

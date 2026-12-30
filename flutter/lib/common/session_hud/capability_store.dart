@@ -288,6 +288,13 @@ class SessionCapabilitySnapshot {
       (isMacOSClient && peerPlatform != kPeerPlatformMacOS) ||
       (!isMacOSClient && peerPlatform == kPeerPlatformMacOS);
 
+  bool get supportsVirtualDesktopSwitch =>
+      isDefaultConn &&
+      !viewOnly &&
+      keyboardEnabled &&
+      (peerPlatform == kPeerPlatformMacOS ||
+          peerPlatform == kPeerPlatformWindows);
+
   bool get supportsFollowRemoteCursor =>
       peerPlatform != kPeerPlatformAndroid &&
       !cursorEmbedded &&

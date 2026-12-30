@@ -965,6 +965,7 @@ class _DesktopHudSurfaceState extends State<DesktopHudSurface> {
     final mainDomains = _mainDomainsFor(snap);
     final hasMiniTopology =
         snap.displaysCount > 1 && snap.supportsDisplaySwitchNow;
+    final hasVirtualDesktop = snap.supportsVirtualDesktopSwitch;
     final showMinimize = !isMacOS && !isWebDesktop && snap.isFullscreen;
     final hasSecurity = snap.isDefaultConn;
 
@@ -981,6 +982,7 @@ class _DesktopHudSurfaceState extends State<DesktopHudSurface> {
               math.max(0, shownBadges - 1) * 4.0 +
               (hasMoreBadges ? 34.0 : 0.0));
       final miniTopoH = hasMiniTopology ? (11.0 + 42.0) : 0.0;
+      final virtualDesktopH = hasVirtualDesktop ? (11.0 + 84.0) : 0.0;
       final chromeCount = 4 + (showMinimize ? 1 : 0);
       final endCount = (hasSecurity ? 1 : 0) + 1;
       final fixedH = 10.0 + // bar vertical padding + border
@@ -989,6 +991,7 @@ class _DesktopHudSurfaceState extends State<DesktopHudSurface> {
           36.0 + // avatar-only session chip
           badgesH +
           miniTopoH +
+          virtualDesktopH +
           11.0 + // sep before domains
           11.0 + // sep before chrome
           chromeCount * 36.0 +
@@ -1072,6 +1075,7 @@ class _DesktopHudSurfaceState extends State<DesktopHudSurface> {
     final badgesFullW = badgesWidth(compact: false);
     final badgesCompactW = badgesWidth(compact: true);
     final miniTopoW = hasMiniTopology ? (11.0 + 64.0) : 0.0;
+    final virtualDesktopW = hasVirtualDesktop ? (11.0 + 84.0) : 0.0;
 
     double domainButtonW(CommandDomain d, {required bool showLabel}) {
       if (!showLabel) return 36.0;
@@ -1095,6 +1099,7 @@ class _DesktopHudSurfaceState extends State<DesktopHudSurface> {
           (compactSession ? sessionCompactW : sessionFullW) +
           (compactBadges ? badgesCompactW : badgesFullW) +
           miniTopoW +
+          virtualDesktopW +
           11.0; // sep before main domains
 
       for (var i = 0; i < mainDomains.length; i++) {
@@ -1132,6 +1137,7 @@ class _DesktopHudSurfaceState extends State<DesktopHudSurface> {
         sessionCompactW +
         badgesCompactW +
         miniTopoW +
+        virtualDesktopW +
         11.0 +
         chromeW +
         11.0 +
@@ -2001,6 +2007,7 @@ class _DesktopHudSurfaceState extends State<DesktopHudSurface> {
     final showSessionText = horiz && fit.level < 3;
     final showMiniTopology =
         snap.displaysCount > 1 && snap.supportsDisplaySwitchNow;
+    final showVirtualDesktop = snap.supportsVirtualDesktopSwitch;
     final showMinimize = !isMacOS && !isWebDesktop && snap.isFullscreen;
     final isPinned = vis == HudVisibilityState.expandedPinned;
     final isZenPeeking = vis == HudVisibilityState.zenHidden;
@@ -2058,6 +2065,12 @@ class _DesktopHudSurfaceState extends State<DesktopHudSurface> {
       if (showMiniTopology) ...[
         sep(),
         _buildMiniTopologySlot(palette, snap, horiz),
+      ],
+
+      // 4b. Virtual Desktop / Spaces Switcher (macOS / Windows host)
+      if (showVirtualDesktop) ...[
+        sep(),
+        _buildVirtualDesktopSlot(palette, snap, horiz),
       ],
 
       // 5. Main Domain Triggers (Display / Input / Channels / Tools / Collab)
@@ -2370,6 +2383,69 @@ class _DesktopHudSurfaceState extends State<DesktopHudSurface> {
         size: horiz ? const Size(48, 20) : const Size(26, 30),
         onSelect: _selectMonitor,
         tooltip: tooltip,
+      ),
+    );
+  }
+
+  Widget _buildVirtualDesktopSlot(
+    HudSurfacePalette palette,
+    SessionCapabilitySnapshot snap,
+    bool horiz,
+  ) {
+    final overviewLabel = snap.peerPlatform == kPeerPlatformMacOS
+        ? translate('Mission Control')
+        : translate('Task View');
+
+    Widget btn({
+      required IconData icon,
+      required String tooltip,
+      required String commandId,
+    }) {
+      return Tooltip(
+        message: tooltip,
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(HudTokens.radiusSm),
+            hoverColor: palette.hoverFill,
+            onTap: () => _execCommand(commandId),
+            child: SizedBox(
+              width: horiz ? 26 : 30,
+              height: horiz ? 30 : 26,
+              child: Icon(icon, size: 16, color: palette.fg),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(
+        color: palette.hoverFill.withOpacity(0.45),
+        borderRadius: BorderRadius.circular(HudTokens.radiusMd),
+        border: Border.all(color: palette.border),
+      ),
+      child: Flex(
+        direction: horiz ? Axis.horizontal : Axis.vertical,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          btn(
+            icon: Icons.chevron_left,
+            tooltip: translate('Previous desktop'),
+            commandId: kHudCommandDesktopPrev,
+          ),
+          btn(
+            icon: Icons.grid_view_rounded,
+            tooltip: overviewLabel,
+            commandId: kHudCommandDesktopOverview,
+          ),
+          btn(
+            icon: Icons.chevron_right,
+            tooltip: translate('Next desktop'),
+            commandId: kHudCommandDesktopNext,
+          ),
+        ],
       ),
     );
   }

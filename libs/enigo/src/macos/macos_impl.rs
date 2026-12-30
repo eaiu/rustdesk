@@ -182,6 +182,17 @@ impl Enigo {
         self.flags |= flag;
     }
 
+    #[inline]
+    #[allow(non_upper_case_globals)]
+    fn arrow_flags_for_keycode(keycode: u16) -> CGEventFlags {
+        match keycode {
+            kVK_LeftArrow | kVK_RightArrow | kVK_DownArrow | kVK_UpArrow => {
+                CGEventFlags::CGEventFlagSecondaryFn | CGEventFlags::CGEventFlagNumericPad
+            }
+            _ => CGEventFlags::CGEventFlagNull,
+        }
+    }
+
     // Just check F11 for minimal changes.
     // Since enigo (legacy mode) is deprecated, it is currently in maintenance only.
     fn post(&self, event: CGEvent, keycode: Option<u16>) {
@@ -197,13 +208,25 @@ impl Enigo {
             // `CGEventFlagControl | CGEventFlagCommand | 0x20000000`.
             // The key event will also have the flag `CGEventFlagControl | CGEventFlagCommand | 0x20000000`.
             // Therefore, we need to set the flag to `event.set_flags(self.flags)` to avoid this.
-            self.post_event(event, true);
+            let extra_flags = keycode
+                .map(Self::arrow_flags_for_keycode)
+                .unwrap_or(CGEventFlags::CGEventFlagNull);
+            self.post_event_with_extra_flags(event, true, extra_flags);
         }
     }
 
     fn post_event(&self, event: CGEvent, force_flags: bool) {
+        self.post_event_with_extra_flags(event, force_flags, CGEventFlags::CGEventFlagNull);
+    }
+
+    fn post_event_with_extra_flags(
+        &self,
+        event: CGEvent,
+        force_flags: bool,
+        extra_flags: CGEventFlags,
+    ) {
         if !self.ignore_flags && (force_flags || self.flags != CGEventFlags::CGEventFlagNull) {
-            event.set_flags(self.flags);
+            event.set_flags(self.flags | extra_flags);
         }
         event.set_integer_value_field(EventField::EVENT_SOURCE_USER_DATA, ENIGO_INPUT_EXTRA_VALUE);
         event.post(CGEventTapLocation::HID);
@@ -1091,5 +1114,18 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn arrow_keycodes_include_secondary_fn_and_numeric_pad_flags() {
+        let expected =
+            CGEventFlags::CGEventFlagSecondaryFn | CGEventFlags::CGEventFlagNumericPad;
+        for keycode in [kVK_LeftArrow, kVK_RightArrow, kVK_DownArrow, kVK_UpArrow] {
+            assert_eq!(Enigo::arrow_flags_for_keycode(keycode), expected);
+        }
+        assert_eq!(
+            Enigo::arrow_flags_for_keycode(kVK_ANSI_A),
+            CGEventFlags::CGEventFlagNull
+        );
     }
 }

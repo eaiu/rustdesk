@@ -2149,22 +2149,73 @@ fn record_pressed_key(record_key: KeysDown, down: bool) {
     }
 }
 
-fn is_function_key(ck: &EnumOrUnknown<ControlKey>) -> bool {
+fn is_function_key(ck: &EnumOrUnknown<ControlKey>, down: bool, en: &mut Enigo) -> bool {
     let mut res = false;
-    if ck.value() == ControlKey::CtrlAltDel.value() {
+    let v = ck.value();
+    if v == ControlKey::CtrlAltDel.value() {
         // have to spawn new thread because send_sas is tokio_main, the caller can not be tokio_main.
         #[cfg(windows)]
         std::thread::spawn(|| {
             allow_err!(send_sas());
         });
         res = true;
-    } else if ck.value() == ControlKey::LockScreen.value() {
+    } else if v == ControlKey::LockScreen.value() {
         std::thread::spawn(|| {
             lock_screen_2();
         });
         res = true;
+    } else if v == ControlKey::DesktopPrev.value()
+        || v == ControlKey::DesktopNext.value()
+        || v == ControlKey::DesktopOverview.value()
+    {
+        if down {
+            handle_virtual_desktop_key(v, en);
+        }
+        res = true;
     }
     return res;
+}
+
+fn handle_virtual_desktop_key(ck_value: i32, _en: &mut Enigo) {
+    #[cfg(target_os = "macos")]
+    {
+        if ck_value == ControlKey::DesktopPrev.value() {
+            crate::platform::switch_desktop(false);
+        } else if ck_value == ControlKey::DesktopNext.value() {
+            crate::platform::switch_desktop(true);
+        } else if ck_value == ControlKey::DesktopOverview.value() {
+            crate::platform::open_desktop_overview();
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if ck_value == ControlKey::DesktopOverview.value() {
+            _en.key_down(Key::Meta).ok();
+            modifier_sleep();
+            _en.key_click(Key::Tab);
+            modifier_sleep();
+            _en.key_up(Key::Meta);
+        } else {
+            let arrow = if ck_value == ControlKey::DesktopNext.value() {
+                Key::RightArrow
+            } else {
+                Key::LeftArrow
+            };
+            _en.key_down(Key::Meta).ok();
+            modifier_sleep();
+            _en.key_down(Key::Control).ok();
+            modifier_sleep();
+            _en.key_click(arrow);
+            modifier_sleep();
+            _en.key_up(Key::Control);
+            modifier_sleep();
+            _en.key_up(Key::Meta);
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = ck_value;
+    }
 }
 
 /// Check if any hotkey modifier (Ctrl/Alt/Meta) is currently pressed.
@@ -2225,6 +2276,31 @@ fn release_shift_for_char_input(en: &mut Enigo) {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn is_macos_legacy_ctrl_arrow(
+    ck: &EnumOrUnknown<ControlKey>,
+    modifiers: &[EnumOrUnknown<ControlKey>],
+) -> bool {
+    let v = ck.value();
+    let is_arrow = v == ControlKey::LeftArrow.value()
+        || v == ControlKey::RightArrow.value()
+        || v == ControlKey::DownArrow.value()
+        || v == ControlKey::UpArrow.value();
+    if !is_arrow {
+        return false;
+    }
+    let has_ctrl_mod = modifiers.iter().any(|m| {
+        let mv = m.value();
+        mv == ControlKey::Control.value() || mv == ControlKey::RControl.value()
+    });
+    if !has_ctrl_mod {
+        return false;
+    }
+    let keys_down = KEYS_DOWN.lock().unwrap();
+    !keys_down.contains_key(&KeysDown::EnigoKey(ControlKey::Control.value() as u64))
+        && !keys_down.contains_key(&KeysDown::EnigoKey(ControlKey::RControl.value() as u64))
+}
+
 fn legacy_keyboard_mode(evt: &KeyEvent) {
     #[cfg(windows)]
     crate::platform::windows::try_change_desktop();
@@ -2236,12 +2312,23 @@ fn legacy_keyboard_mode(evt: &KeyEvent) {
     let down = evt.down;
     match evt.union {
         Some(key_event::Union::ControlKey(ck)) => {
-            if is_function_key(&ck) {
+            if is_function_key(&ck, down, &mut en) {
                 return;
+            }
+            #[cfg(target_os = "macos")]
+            let wrap_ctrl_edge = is_macos_legacy_ctrl_arrow(&ck, &evt.modifiers);
+            #[cfg(target_os = "macos")]
+            if wrap_ctrl_edge && down {
+                en.key_down(Key::Control).ok();
             }
             let record_key = ck.value() as u64;
             record_pressed_key(KeysDown::EnigoKey(record_key), down);
-            process_control_key(&mut en, &ck, down)
+            process_control_key(&mut en, &ck, down);
+            #[cfg(target_os = "macos")]
+            if wrap_ctrl_edge && !down {
+                en.reset_flag();
+                en.key_up(Key::Control);
+            }
         }
         Some(key_event::Union::Chr(chr)) => {
             // For character input in Legacy mode, we need to release Shift first.
@@ -2454,6 +2541,9 @@ fn skip_led_sync_control_key(key: &ControlKey) -> bool {
             | ControlKey::RAlt
             | ControlKey::Tab
             | ControlKey::Return
+            | ControlKey::DesktopPrev
+            | ControlKey::DesktopNext
+            | ControlKey::DesktopOverview
     )
 }
 

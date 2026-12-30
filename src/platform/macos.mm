@@ -1183,6 +1183,9 @@ CGEventRef MyEventTapCallback(CGEventTapProxy proxy, CGEventType type, CGEventRe
     // Allow events explicitly injected by enigo (remote input), identified via custom user data.
     int64_t userData = CGEventGetIntegerValueField(event, kCGEventSourceUserData);
     if (userData == ENIGO_INPUT_EXTRA_VALUE) {
+        if (CGEventGetIntegerValueField(event, kCGEventSourceStateID) == kCGEventSourceStateHIDSystemState) {
+            CGEventSetIntegerValueField(event, kCGEventSourceUserData, 0);
+        }
         return event;
     }
     // Block local physical HID input, while recognizing the local escape hotkey asynchronously.
@@ -1416,4 +1419,73 @@ extern "C" int MacGetSessionLockState() {
         return 0;
     }
     return -1;
+}
+
+extern "C" bool MacOpenMissionControl() {
+    using CoreDockSendNotificationFn = void (*)(CFStringRef, void *);
+    static CoreDockSendNotificationFn sendNotification = []() -> CoreDockSendNotificationFn {
+        void *handle = dlopen(
+            "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices",
+            RTLD_LAZY);
+        if (!handle) {
+            return nullptr;
+        }
+        void *sym = dlsym(handle, "CoreDockSendNotification");
+        if (!sym) {
+            dlclose(handle);
+            return nullptr;
+        }
+        return reinterpret_cast<CoreDockSendNotificationFn>(sym);
+    }();
+    if (sendNotification) {
+        sendNotification(CFSTR("com.apple.expose.awake"), nullptr);
+        return true;
+    }
+    @autoreleasepool {
+        NSURL *appUrl = [NSURL fileURLWithPath:@"/System/Applications/Mission Control.app"];
+        if (@available(macOS 10.15, *)) {
+            NSWorkspaceOpenConfiguration *cfg = [NSWorkspaceOpenConfiguration configuration];
+            [[NSWorkspace sharedWorkspace] openApplicationAtURL:appUrl
+                                                  configuration:cfg
+                                              completionHandler:nil];
+            return true;
+        }
+        return [[NSWorkspace sharedWorkspace] openURL:appUrl];
+    }
+}
+
+// Switches to the adjacent macOS Space using explicit Control down/up edges and
+// SecondaryFn|NumericPad flags on the arrow key so WindowServer/Dock accepts the
+// symbolic Spaces shortcut on macOS 27+.
+extern "C" bool MacSwitchDesktop(bool next) {
+    CGEventSourceRef source = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
+    if (!source) {
+        return false;
+    }
+    const CGKeyCode arrowKey = next ? kVK_RightArrow : kVK_LeftArrow;
+    const CGEventFlags ctrlFlags = kCGEventFlagMaskControl;
+    const CGEventFlags ctrlArrowFlags =
+        kCGEventFlagMaskControl | kCGEventFlagMaskSecondaryFn | kCGEventFlagMaskNumericPad;
+    const bool privacyTapActive = (g_eventTap != nullptr);
+
+    auto postKey = [&](CGKeyCode keycode, bool keyDown, CGEventFlags flags) -> bool {
+        CGEventRef event = CGEventCreateKeyboardEvent(source, keycode, keyDown);
+        if (!event) {
+            return false;
+        }
+        CGEventSetFlags(event, flags);
+        if (privacyTapActive) {
+            CGEventSetIntegerValueField(event, kCGEventSourceUserData, ENIGO_INPUT_EXTRA_VALUE);
+        }
+        CGEventPost(kCGHIDEventTap, event);
+        CFRelease(event);
+        return true;
+    };
+
+    bool ok = postKey(kVK_Control, true, ctrlFlags)
+        && postKey(arrowKey, true, ctrlArrowFlags)
+        && postKey(arrowKey, false, ctrlArrowFlags)
+        && postKey(kVK_Control, false, 0);
+    CFRelease(source);
+    return ok;
 }
