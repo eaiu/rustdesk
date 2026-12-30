@@ -2980,6 +2980,9 @@ class SessionCommandRegistry {
                 pi.platform != kPeerPlatformWindows)) {
           return;
         }
+        if (commandId == kHudCommandDesktopOverview) {
+          ctx.onDismissSurface?.call();
+        }
         final keyName = commandId == kHudCommandDesktopPrev
             ? 'DESKTOP_PREV'
             : (commandId == kHudCommandDesktopNext

@@ -1715,6 +1715,42 @@ class _HudDomainPopoverContentState extends State<HudDomainPopoverContent> {
           _sectionDivider(palette),
         ],
 
+        // 1b. Remote virtual desktop / Spaces switcher (macOS & Windows)
+        if (snap.supportsVirtualDesktopSwitch) ...[
+          _sectionHeader(
+            palette,
+            translate('Switch desktop'),
+            boundary: CommandBoundary.host,
+          ),
+          _segmentedBar(
+            palette,
+            [
+              _HudSegItem(
+                icon: Icons.chevron_left,
+                label: translate('Previous desktop'),
+                selected: false,
+                onTap: () => _exec(kHudCommandDesktopPrev),
+              ),
+              _HudSegItem(
+                icon: Icons.grid_view_rounded,
+                label: translate(snap.peerPlatform == kPeerPlatformMacOS
+                    ? 'Mission Control'
+                    : 'Task View'),
+                selected: false,
+                onTap: () => _exec(kHudCommandDesktopOverview, dismiss: true),
+              ),
+              _HudSegItem(
+                icon: Icons.chevron_right,
+                label: translate('Next desktop'),
+                selected: false,
+                onTap: () => _exec(kHudCommandDesktopNext),
+              ),
+            ],
+            verticalPadding: 8,
+          ),
+          _sectionDivider(palette),
+        ],
+
         // 2. Viewport scaling + continuous slider + quick action cards
         _sectionHeader(
           palette,

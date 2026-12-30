@@ -10,12 +10,14 @@ import '../../../common/session_hud/command_registry.dart';
 import '../../../common/session_hud/hud_visibility.dart';
 import '../../../common/session_hud/hud_widgets.dart';
 import '../../../common/shared_state.dart';
+import '../../../consts.dart';
 import '../../../models/chat_model.dart';
 import '../../../models/model.dart';
 import '../../screen_rotation.dart';
 
 enum _MobileBarSlotKind {
   keyboard,
+  desktops,
   rotate,
   domain,
 }
@@ -26,6 +28,10 @@ class _MobileBarSlot {
 
   const _MobileBarSlot.keyboard()
       : kind = _MobileBarSlotKind.keyboard,
+        domain = null;
+
+  const _MobileBarSlot.desktops()
+      : kind = _MobileBarSlotKind.desktops,
         domain = null;
 
   const _MobileBarSlot.rotate()
@@ -345,6 +351,16 @@ class _MobileHudOverlayState extends State<MobileHudOverlay>
       },
       onDismissSurface: dismissAfter ? _dismissSurfaces : null,
     );
+  }
+
+  Future<void> _execCommand(String commandId, {bool dismiss = false}) async {
+    _disarmDisconnect(notify: false);
+    widget.onPrepareOverlayInteraction?.call(allowSoftKeyboard: false);
+    await SessionCommandRegistry.execute(
+      commandId,
+      _buildCommandContext(dismissAfter: dismiss),
+    );
+    _syncSnapshot();
   }
 
   Future<void> _execBadgeExit(ActiveStatusBadgeDescriptor badge) async {
@@ -799,13 +815,14 @@ class _MobileHudOverlayState extends State<MobileHudOverlay>
         !snap.viewOnly &&
         snap.keyboardEnabled;
     final slotWidth = isLandscape ? 54.0 : 50.0;
+    final desktopSlotWidth = isLandscape ? 102.0 : 82.0;
     const gap = 2.0;
 
     final candidates = <PriorityHudItem<_MobileBarSlot>>[];
     var order = 0;
 
-    // Order in Portrait: Keyboard · Input · Display · Channels (· More || Disconnect).
-    // In Landscape, ample width brings Rotate · Tools · Collaborate back automatically.
+    // Order in Portrait: Keyboard · Input · Display · [Desktops] (· More || Disconnect).
+    // In Landscape, ample width brings Channels · Rotate · Tools · Collaborate back automatically.
     if (canInput) {
       candidates.add(PriorityHudItem(
         item: const _MobileBarSlot.keyboard(),
@@ -826,6 +843,14 @@ class _MobileHudOverlayState extends State<MobileHudOverlay>
       extent: slotWidth,
       order: order++,
     ));
+    if (snap.supportsVirtualDesktopSwitch) {
+      candidates.add(PriorityHudItem(
+        item: const _MobileBarSlot.desktops(),
+        priority: 1,
+        extent: desktopSlotWidth,
+        order: order++,
+      ));
+    }
     candidates.add(PriorityHudItem(
       item: const _MobileBarSlot.domain(CommandDomain.channels),
       priority: 2,
@@ -890,10 +915,12 @@ class _MobileHudOverlayState extends State<MobileHudOverlay>
 
     // Ensure the fast-path (when overflow is empty) also leaves the 2dp gap
     // before the permanent "More" button.
+    final totalCandidatesExtent =
+        candidates.fold<double>(0.0, (sum, c) => sum + c.extent) +
+            candidates.length * gap;
     final resolved = partition.overflow.isEmpty &&
             candidates.isNotEmpty &&
-            (candidates.length * slotWidth + candidates.length * gap) >
-                availableForCandidates
+            totalCandidatesExtent > availableForCandidates
         ? computePriorityOverflow<_MobileBarSlot>(
             items: candidates,
             availableExtent: math.max(0.0, availableForCandidates - gap),
@@ -976,7 +1003,10 @@ class _MobileHudOverlayState extends State<MobileHudOverlay>
                         slot: visibleSlots[i],
                         snap: snap,
                         badges: badges,
-                        width: slotWidth,
+                        width: visibleSlots[i].kind ==
+                                _MobileBarSlotKind.desktops
+                            ? (isLandscape ? 102.0 : 82.0)
+                            : slotWidth,
                         height: slotHeight,
                       ),
                     ],
@@ -1036,6 +1066,13 @@ class _MobileHudOverlayState extends State<MobileHudOverlay>
             widget.onOpenKeyboard();
           },
         );
+      case _MobileBarSlotKind.desktops:
+        return _buildDesktopSwitcherSlot(
+          palette: palette,
+          snap: snap,
+          width: width,
+          height: height,
+        );
       case _MobileBarSlotKind.rotate:
         return AnimatedBuilder(
           animation: widget.screenRotation,
@@ -1071,6 +1108,73 @@ class _MobileHudOverlayState extends State<MobileHudOverlay>
           onTap: () => _toggleDomain(d),
         );
     }
+  }
+
+  Widget _buildDesktopSwitcherSlot({
+    required HudSurfacePalette palette,
+    required SessionCapabilitySnapshot snap,
+    required double width,
+    required double height,
+  }) {
+    final overviewLabel = snap.peerPlatform == kPeerPlatformMacOS
+        ? translate('Mission Control')
+        : translate('Task View');
+
+    Widget actionBtn({
+      required IconData icon,
+      required String tooltip,
+      required String commandId,
+      bool dismiss = false,
+    }) {
+      return Expanded(
+        child: Tooltip(
+          message: tooltip,
+          child: Material(
+            type: MaterialType.transparency,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(12),
+              highlightColor: palette.pressFill,
+              splashColor: palette.hoverFill,
+              onTap: () => _execCommand(commandId, dismiss: dismiss),
+              child: Center(
+                child: Icon(icon, size: 19, color: palette.fg),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      width: width,
+      height: height,
+      padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 4),
+      decoration: BoxDecoration(
+        color: palette.hoverFill.withOpacity(0.55),
+        borderRadius: BorderRadius.circular(15),
+        border: Border.all(color: palette.border),
+      ),
+      child: Row(
+        children: [
+          actionBtn(
+            icon: Icons.chevron_left,
+            tooltip: translate('Previous desktop'),
+            commandId: kHudCommandDesktopPrev,
+          ),
+          actionBtn(
+            icon: Icons.grid_view_rounded,
+            tooltip: overviewLabel,
+            commandId: kHudCommandDesktopOverview,
+            dismiss: true,
+          ),
+          actionBtn(
+            icon: Icons.chevron_right,
+            tooltip: translate('Next desktop'),
+            commandId: kHudCommandDesktopNext,
+          ),
+        ],
+      ),
+    );
   }
 
   Widget _buildWorkbenchButton({
