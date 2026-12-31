@@ -262,6 +262,8 @@ enum MessageInput {
     Key((KeyEvent, bool)),
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     Pointer((PointerDeviceEvent, i32)),
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    ReleaseKeys,
     BlockOn,
     BlockOff,
 }
@@ -816,6 +818,10 @@ impl Connection {
                             }
                             if &name == "keyboard" {
                                 conn.keyboard = enabled;
+                                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                                if !enabled && conn.authorized {
+                                    conn.tx_input.send(MessageInput::ReleaseKeys).ok();
+                                }
                                 conn.send_permission(Permission::Keyboard, enabled).await;
                                 // Until authorized, only record the value; try_sub_monitor_services subscribes from it.
                                 if let Some(s) = conn.server.upgrade().filter(|_| conn.authorized) {
@@ -1016,6 +1022,8 @@ impl Connection {
                         ipc::Data::FileBlockFromCM { id, file_num, data, compressed, conn_id } => {
                             if conn_id == conn.inner.id() {
                                 conn.handle_file_block_from_cm(id, file_num, data, compressed).await;
+                                // Cancelled jobs also release their outstanding slots.
+                                conn.send_to_cm(ipc::Data::FileBlockConsumed);
                             }
                         }
                         ipc::Data::FileReadDone { id, file_num, conn_id } => {
@@ -1305,6 +1313,7 @@ impl Connection {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn handle_input(receiver: std_mpsc::Receiver<MessageInput>, tx: Sender) {
         let mut block_input_mode = false;
+        let mut sent_keys = false;
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         {
             rdev::set_mouse_extra_info(enigo::ENIGO_INPUT_EXTRA_VALUE);
@@ -1326,6 +1335,7 @@ impl Connection {
                         );
                     }
                     MessageInput::Key((mut msg, press)) => {
+                        sent_keys = true;
                         // Set the press state to false, use `down` only in `handle_key()`.
                         msg.press = false;
                         if press {
@@ -1340,6 +1350,12 @@ impl Connection {
                     }
                     MessageInput::Pointer((msg, id)) => {
                         handle_pointer(&msg, id);
+                    }
+                    MessageInput::ReleaseKeys => {
+                        if sent_keys {
+                            release_all_on_disconnect();
+                            sent_keys = false;
+                        }
                     }
                     MessageInput::BlockOn => {
                         let (ok, msg) = crate::platform::block_input(true);
@@ -1376,7 +1392,9 @@ impl Connection {
                 }
             }
         }
-        release_all_on_disconnect();
+        if sent_keys {
+            release_all_on_disconnect();
+        }
         #[cfg(target_os = "linux")]
         clear_remapped_keycode();
         log::debug!("Input thread exited");
@@ -3792,6 +3810,7 @@ impl Connection {
                                                 include_hidden: s.include_hidden,
                                                 conn_id: self.inner.id(),
                                                 overwrite_detection: od,
+                                                pipelined: true,
                                             });
                                         } else {
                                             // Handle file reading in Connection on non-Windows
@@ -5593,7 +5612,7 @@ impl Connection {
         let mut block = FileTransferBlock::new();
         block.id = id;
         block.file_num = file_num;
-        block.data = data.to_vec().into();
+        block.data = data;
         block.compressed = compressed;
 
         let mut msg = Message::new();

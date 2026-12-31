@@ -320,6 +320,17 @@ pub fn is_installed_daemon(prompt: bool) -> bool {
     false
 }
 
+// The `--server` tray is an NSApplication with the app's bundle id, so macOS can terminate it from
+// outside, e.g. System Settings "Quit & Reopen" after a Screen Recording or Accessibility change.
+// AppKit then exits with status 0, which launchd does not restart (`KeepAlive.SuccessfulExit =
+// false`). Exit with -1 instead while the service is still installed.
+pub fn exit_server_on_loop_destroyed() {
+    if crate::is_server() && is_installed_daemon(false) {
+        log::info!("--server terminated while the service is installed, exit(-1)");
+        std::process::exit(-1);
+    }
+}
+
 enum UpdateSource {
     AppDir(String),
     VerifiedDmg {

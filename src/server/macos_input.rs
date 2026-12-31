@@ -419,6 +419,11 @@ impl MacosKeyboardInjector {
         self.post_keycode_with_flags(keycode, key_down, flag_bits)
     }
 
+    pub(crate) fn restore_capslock_down(&mut self, down: bool) {
+        self.capslock_down = down;
+        self.modifiers.set_caps_lock(down);
+    }
+
     pub(crate) fn set_capslock_down(&mut self, down: bool) -> bool {
         self.modifiers.set_caps_lock(down);
         let flag_bits = self.modifiers.to_cg_flags_bits();

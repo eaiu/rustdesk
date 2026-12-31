@@ -1636,7 +1636,13 @@ pub fn handle_key(evt: &KeyEvent) {
 #[cfg(target_os = "macos")]
 #[inline]
 fn reset_input() {
-    *VIRTUAL_INPUT_STATE.lock().unwrap() = MacosKeyboardInjector::new();
+    let mut guard = VIRTUAL_INPUT_STATE.lock().unwrap();
+    let capslock_down = guard.as_ref().map_or(false, |input| input.capslock_down);
+    let mut next = MacosKeyboardInjector::new();
+    if let Some(input) = next.as_mut() {
+        input.restore_capslock_down(capslock_down);
+    }
+    *guard = next;
 }
 
 #[cfg(target_os = "macos")]

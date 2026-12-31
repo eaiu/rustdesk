@@ -121,6 +121,7 @@ pub struct Enigo {
     double_click_interval: u32,
     last_click_time: Option<std::time::Instant>,
     multiple_click: i64,
+    mouse_event_number: i64,
     ignore_flags: bool,
     flags: CGEventFlags,
     last_posted_mouse_point: Option<(i32, i32, usize)>,
@@ -228,7 +229,27 @@ impl Enigo {
         if !self.ignore_flags && (force_flags || self.flags != CGEventFlags::CGEventFlagNull) {
             event.set_flags(self.flags | extra_flags);
         }
-        event.set_integer_value_field(EventField::EVENT_SOURCE_USER_DATA, ENIGO_INPUT_EXTRA_VALUE);
+        // Mouse events go out without the tag: some apps (e.g. Claude Duet) ignore
+        // mouse events that carry one. Privacy mode still lets them through, as it
+        // blocks only HIDSystemState events and this source is CombinedSessionState.
+        if !matches!(
+            event.get_type(),
+            CGEventType::LeftMouseDown
+                | CGEventType::LeftMouseUp
+                | CGEventType::LeftMouseDragged
+                | CGEventType::RightMouseDown
+                | CGEventType::RightMouseUp
+                | CGEventType::RightMouseDragged
+                | CGEventType::OtherMouseDown
+                | CGEventType::OtherMouseUp
+                | CGEventType::OtherMouseDragged
+                | CGEventType::MouseMoved
+        ) {
+            event.set_integer_value_field(
+                EventField::EVENT_SOURCE_USER_DATA,
+                ENIGO_INPUT_EXTRA_VALUE,
+            );
+        }
         event.post(CGEventTapLocation::HID);
     }
 }
@@ -254,6 +275,7 @@ impl Default for Enigo {
             },
             double_click_interval,
             multiple_click: 1,
+            mouse_event_number: 0,
             last_click_time: None,
             ignore_flags: false,
             flags: CGEventFlags::CGEventFlagNull,
@@ -355,9 +377,16 @@ impl MouseControllable for Enigo {
                 return Ok(());
             }
         };
+        // A real click gives its down, drags and up one shared, fresh event number
+        // in 1..=i16::MAX so apps and IMEs keep composing across remote clicks.
+        self.mouse_event_number = self.mouse_event_number % i16::MAX as i64 + 1;
         let dest = CGPoint::new(current_x as f64, current_y as f64);
         if let Some(src) = self.event_source.as_ref() {
             if let Ok(event) = CGEvent::new_mouse_event(src.clone(), event_type, dest, button) {
+                event.set_integer_value_field(
+                    EventField::MOUSE_EVENT_NUMBER,
+                    self.mouse_event_number,
+                );
                 if self.multiple_click > 1 {
                     event.set_integer_value_field(
                         EventField::MOUSE_EVENT_CLICK_STATE,
@@ -398,12 +427,14 @@ impl MouseControllable for Enigo {
         let dest = CGPoint::new(current_x as f64, current_y as f64);
         if let Some(src) = self.event_source.as_ref() {
             if let Ok(event) = CGEvent::new_mouse_event(src.clone(), event_type, dest, button) {
-                if self.multiple_click > 1 {
-                    event.set_integer_value_field(
-                        EventField::MOUSE_EVENT_CLICK_STATE,
-                        self.multiple_click,
-                    );
-                }
+                event.set_integer_value_field(
+                    EventField::MOUSE_EVENT_NUMBER,
+                    self.mouse_event_number,
+                );
+                event.set_integer_value_field(
+                    EventField::MOUSE_EVENT_CLICK_STATE,
+                    self.multiple_click,
+                );
                 if let Some(v) = btn_value {
                     event.set_integer_value_field(EventField::MOUSE_EVENT_BUTTON_NUMBER, v);
                 }
@@ -617,6 +648,16 @@ impl Enigo {
                     self.last_posted_mouse_point = None;
                 } else {
                     self.last_posted_mouse_point = Some((x, y, pressed));
+                }
+                if pressed & 7 > 0 {
+                    event.set_integer_value_field(
+                        EventField::MOUSE_EVENT_NUMBER,
+                        self.mouse_event_number,
+                    );
+                    event.set_integer_value_field(
+                        EventField::MOUSE_EVENT_CLICK_STATE,
+                        self.multiple_click,
+                    );
                 }
                 self.post(event, None);
             }
